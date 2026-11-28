@@ -1,13 +1,27 @@
 import logging
 from pathlib import Path
 import runpy
+import argparse
 
 from train_config import build_train_config
+
+def parse_args():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--exp-name", default="lora_smoke_01")
+    parser.add_argument("--batch-size", type=int, default=1)
+    parser.add_argument("--num-train-steps", type=int, default=2)
+    return parser.parse_args()
+
 
 def main():
     logging.basicConfig(level=logging.INFO)
 
-    train_config = build_train_config()
+    args = parse_args()
+    train_config = build_train_config(
+        exp_name=args.exp_name,
+        batch_size=args.batch_size,
+        num_train_steps=args.num_train_steps,
+    )
 
     openpi_dir = Path(__file__).resolve().parent.parent/"openpi"
     train_script = openpi_dir/ "scripts" / "train.py"
