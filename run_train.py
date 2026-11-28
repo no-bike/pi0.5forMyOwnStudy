@@ -10,6 +10,7 @@ def parse_args():
     parser.add_argument("--exp-name", default="lora_smoke_01")
     parser.add_argument("--batch-size", type=int, default=1)
     parser.add_argument("--num-train-steps", type=int, default=2)
+    parser.add_argument("--resume", action="store_true")
     return parser.parse_args()
 
 
@@ -21,6 +22,7 @@ def main():
         exp_name=args.exp_name,
         batch_size=args.batch_size,
         num_train_steps=args.num_train_steps,
+        resume=args.resume,
     )
 
     openpi_dir = Path(__file__).resolve().parent.parent/"openpi"
