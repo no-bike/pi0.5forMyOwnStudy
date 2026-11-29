@@ -301,6 +301,9 @@ def convert_merged_params_to_pytorch_lowmem(
 
     missing, unexpected = pi0_model.load_state_dict(all_params, strict=False, assign=True)
     del all_params
+    # 关键修复：load_state_dict(..., assign=True) 会替换张量引用并打断 embed_tokens 与 lm_head 的权重共享，
+    # 必须重新调用 tie_weights()，否则 safetensors.torch.save_model/load_model 会报 embed_tokens.weight 多余键错误
+    pi0_model.paligemma_with_expert.paligemma.tie_weights()
     gc.collect()
     if unexpected:
         raise RuntimeError(f"PyTorch 转换出现未预期的权重键: {unexpected[:10]}")

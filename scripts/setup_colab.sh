@@ -74,6 +74,10 @@ uv pip install --no-deps "datasets==3.6.0"
 uv pip install -e "${WORK_DIR}/openpi/packages/openpi-client"
 uv pip install -e "${WORK_DIR}/openpi" --no-deps
 
+# 覆盖安装 OpenPI PyTorch 推理必需的 transformers_replace 补丁（支持 π0.5 adaRMSNorm）
+SITE_PKGS="$(python -c 'import site; print(site.getsitepackages()[0])')"
+cp -r "${WORK_DIR}/openpi/src/openpi/models_pytorch/transformers_replace/"* "${SITE_PKGS}/transformers/"
+
 if [[ "${WITH_LIBERO}" == "1" ]]; then
   echo "[可选] 正在安装 LIBERO 仿真评测依赖..."
   uv pip install -r "${WORK_DIR}/openpi/examples/libero/requirements.txt" || true
