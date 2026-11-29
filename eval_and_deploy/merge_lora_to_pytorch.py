@@ -250,40 +250,38 @@ def convert_merged_params_to_pytorch_lowmem(
                 },
             )()
 
-    # 替换官方 converter 内的 torch.from_numpy（slice_paligemma_state_dict 与 slice_gemma_state_dict 均会调用），
-    # 使 ml_dtypes.bfloat16 通过 uint16 视图零翻倍直转 torch.bfloat16
+    # 临时劫持 torch.from_numpy，使官方脚本内部的 slice_paligemma_state_dict 与
+    # slice_gemma_state_dict 均可通过 uint16 视图零翻倍将 ml_dtypes.bfloat16 直转 torch.bfloat16
     orig_from_numpy = torch.from_numpy
 
     def _safe_from_numpy(arr):
         if isinstance(arr, np.ndarray) and str(arr.dtype) == "bfloat16":
-            return torch.from_numpy(arr.view(np.uint16).copy()).view(torch.bfloat16)
+            return orig_from_numpy(arr.view(np.uint16).copy()).view(torch.bfloat16)
         return orig_from_numpy(arr)
 
-    converter["torch"] = type(
-        "_TorchProxy",
-        (),
-        {"Tensor": torch.Tensor, "from_numpy": staticmethod(_safe_from_numpy)},
-    )()
-
-    paligemma_params_raw, expert_params = converter["slice_paligemma_state_dict"](paligemma_flat, _PaliGemmaConfig())
-    del paligemma_flat
-    gc.collect()
-
-    for k in list(paligemma_params_raw.keys()):
-        v = paligemma_params_raw.pop(k)
-        all_params[k] = v.to(target_dtype) if isinstance(v, torch.Tensor) else _np_to_torch_target(v, target_dtype)
-    del paligemma_params_raw
-    gc.collect()
-
-    # 传入包含 "pi05" 的虚拟路径，规避官方脚本依赖路径名判断 adaRMSNorm 的 bug
     sentinel_ckpt_dir = "pi05_merged" if dense_model_config.pi05 else "pi0_merged"
-    gemma_params_raw = converter["slice_gemma_state_dict"](
-        expert_params,
-        _gemma.get_config("gemma_300m"),
-        num_expert=1,
-        checkpoint_dir=sentinel_ckpt_dir,
-        pi05=dense_model_config.pi05,
-    )
+    torch.from_numpy = _safe_from_numpy
+    try:
+        paligemma_params_raw, expert_params = converter["slice_paligemma_state_dict"](paligemma_flat, _PaliGemmaConfig())
+        del paligemma_flat
+        gc.collect()
+
+        for k in list(paligemma_params_raw.keys()):
+            v = paligemma_params_raw.pop(k)
+            all_params[k] = v.to(target_dtype) if isinstance(v, torch.Tensor) else _np_to_torch_target(v, target_dtype)
+        del paligemma_params_raw
+        gc.collect()
+
+        # 传入包含 "pi05" 的虚拟路径，规避官方脚本依赖路径名判断 adaRMSNorm 的 bug
+        gemma_params_raw = converter["slice_gemma_state_dict"](
+            expert_params,
+            _gemma.get_config("gemma_300m"),
+            num_expert=1,
+            checkpoint_dir=sentinel_ckpt_dir,
+            pi05=dense_model_config.pi05,
+        )
+    finally:
+        torch.from_numpy = orig_from_numpy
     del expert_params
     gc.collect()
 
