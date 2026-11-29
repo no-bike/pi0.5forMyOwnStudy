@@ -99,6 +99,7 @@ def create_serving_policy(
     action_horizon: int | None = None,
     num_steps: int = 10,
     default_prompt: str | None = None,
+    norm_stats_dir: str | None = None,
     pytorch_device: str | None = None,
     pytorch_compile_mode: str | None = None,
 ) -> _policy.Policy:
@@ -117,6 +118,12 @@ def create_serving_policy(
         pytorch_compile_mode=pytorch_compile_mode,
     )
 
+    loaded_norm_stats = None
+    if norm_stats_dir is not None:
+        from openpi.shared import normalize as _normalize
+
+        loaded_norm_stats = _normalize.load(Path(norm_stats_dir))
+
     sample_kwargs = {"num_steps": num_steps}
     logging.info(
         "正在加载策略: dir=%s, paligemma=%s, action_expert=%s, num_steps=%d",
@@ -130,6 +137,7 @@ def create_serving_policy(
         target_dir,
         sample_kwargs=sample_kwargs,
         default_prompt=default_prompt,
+        norm_stats=loaded_norm_stats,
         pytorch_device=pytorch_device,
     )
 
@@ -143,6 +151,8 @@ def parse_args():
     parser.add_argument("--lora-mode", choices=LORA_MODES, default="both", help="加载未合并 JAX LoRA 时的消融模式")
     parser.add_argument("--embodiment", default=None, help="机器人本体预设名或 JSON 路径（默认 LIBERO）")
     parser.add_argument("--repo-id", default=None, help="覆盖数据集 repo_id")
+    parser.add_argument("--action-horizon", type=int, default=None, help="覆盖 action_horizon")
+    parser.add_argument("--norm-stats-dir", default=None, help="可选：显式指定含 norm_stats.json 的目录（用于 pi05_base zero-shot）")
     parser.add_argument("--merged-dense", action="store_true", help="声明 checkpoint 为已合并 LoRA 的 Dense JAX 权重")
     parser.add_argument("--num-steps", type=int, default=10, help="Flow Matching 去噪步数（常用消融: 10 / 5 / 3 / 1）")
     parser.add_argument(
@@ -171,8 +181,10 @@ def main():
         is_merged_dense=args.merged_dense,
         embodiment=args.embodiment,
         repo_id=args.repo_id,
+        action_horizon=args.action_horizon,
         num_steps=args.num_steps,
         default_prompt=args.default_prompt,
+        norm_stats_dir=args.norm_stats_dir,
         pytorch_device=args.pytorch_device,
         pytorch_compile_mode=args.pytorch_compile_mode,
     )
