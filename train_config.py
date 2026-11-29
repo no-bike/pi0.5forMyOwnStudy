@@ -134,6 +134,9 @@ def build_train_config(
     fsdp_devices: int = 1,
     seed: int = 42,
     overwrite: bool = False,
+    embodiment: str | None = None,
+    repo_id: str | None = None,
+    action_horizon: int | None = None,
     data_config: config.DataConfigFactory | None = None,
     assets_base_dir: str | None = None,
     checkpoint_base_dir: str | None = None,
@@ -141,6 +144,27 @@ def build_train_config(
     """构造用于训练/推理/统计的 TrainConfig，保持旧调用方式完全向后兼容。"""
     base = config.get_config("pi05_libero")
     model = build_lora_model_config(base.model, lora_mode=lora_mode)
+
+    resolved_data = data_config if data_config is not None else base.data
+    resolved_name = base.name
+    if data_config is None and embodiment is not None:
+        if embodiment == "libero_franka" and repo_id is None:
+            resolved_data = base.data
+        else:
+            from custom_embodiment.robot_spec import load_embodiment_spec
+            from custom_embodiment.transforms import build_embodiment_data_config
+
+            spec = load_embodiment_spec(
+                embodiment,
+                repo_id_override=repo_id,
+                action_horizon_override=action_horizon,
+            )
+            resolved_data = build_embodiment_data_config(spec)
+            model = replace(model, action_horizon=spec.action_horizon)
+            resolved_name = f"pi05_{spec.name}"
+    elif action_horizon is not None:
+        model = replace(model, action_horizon=action_horizon)
+
     freeze_filter = build_freeze_filter(
         lora_mode=lora_mode,
         freeze_vision=freeze_vision,
@@ -161,8 +185,9 @@ def build_train_config(
 
     return replace(
         base,
+        name=resolved_name,
         model=model,
-        data=data_config if data_config is not None else base.data,
+        data=resolved_data,
         freeze_filter=freeze_filter,
         ema_decay=None,  # LoRA 微调必须关闭 EMA
         lr_schedule=lr_schedule,

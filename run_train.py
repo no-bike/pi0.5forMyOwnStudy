@@ -14,6 +14,13 @@ from train_config import LORA_MODES, build_train_config
 def parse_args():
     parser = argparse.ArgumentParser(description="启动 π0.5 LoRA 微调（支持 VLA 模块化消融与离线 dry-run）")
     parser.add_argument("--exp-name", default="lora_smoke_01", help="实验名称（决定 checkpoint 子目录）")
+    parser.add_argument(
+        "--embodiment",
+        default=None,
+        help="目标机器人本体预设名（libero_franka / aloha_bimanual / aloha_bimanual_3cam / so100_single_arm）或自定义 JSON 路径",
+    )
+    parser.add_argument("--repo-id", default=None, help="覆盖数据集 LeRobot repo_id")
+    parser.add_argument("--action-horizon", type=int, default=None, help="覆盖动作序列长度 action_horizon")
     parser.add_argument("--lora-mode", choices=LORA_MODES, default="both", help="VLA 模块化消融模式")
     parser.add_argument("--freeze-vision", action="store_true", help="同时冻结 SigLIP 视觉编码器")
     parser.add_argument("--freeze-action-projections", action="store_true", help="冻结动作与时间步投影头")
@@ -62,6 +69,9 @@ def main():
         fsdp_devices=args.fsdp_devices,
         seed=args.seed,
         overwrite=args.overwrite,
+        embodiment=args.embodiment,
+        repo_id=args.repo_id,
+        action_horizon=args.action_horizon,
         assets_base_dir=args.assets_dir,
         checkpoint_base_dir=args.checkpoint_dir,
     )

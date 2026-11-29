@@ -32,6 +32,8 @@ def resolve_policy_config(
     pretrained: str | None = None,
     lora_mode: LoraMode | None = None,
     is_merged_dense: bool = False,
+    embodiment: str | None = None,
+    repo_id: str | None = None,
     pytorch_compile_mode: str | None = None,
 ):
     """根据加载来源自动组装匹配的 TrainConfig（无需修改官方 openpi 注册表）。"""
@@ -49,9 +51,21 @@ def resolve_policy_config(
         is_pytorch = (ckpt_path / "model.safetensors").exists()
         if is_pytorch or is_merged_dense or lora_mode is None:
             # PyTorch safetensors 或合并后的 Dense checkpoint 使用无 LoRA 的标准架构
-            train_cfg = _config.get_config("pi05_libero")
+            base_cfg = (
+                build_train_config(lora_mode="full_action_expert", embodiment=embodiment, repo_id=repo_id)
+                if embodiment is not None
+                else _config.get_config("pi05_libero")
+            )
+            train_cfg = replace(
+                base_cfg,
+                model=replace(
+                    base_cfg.model,
+                    paligemma_variant="gemma_2b",
+                    action_expert_variant="gemma_300m",
+                ),
+            )
         else:
-            train_cfg = build_train_config(lora_mode=lora_mode)
+            train_cfg = build_train_config(lora_mode=lora_mode, embodiment=embodiment, repo_id=repo_id)
 
     if pytorch_compile_mode is not None:
         compile_val = None if pytorch_compile_mode == "none" else pytorch_compile_mode
@@ -66,6 +80,8 @@ def create_serving_policy(
     pretrained: str | None = None,
     lora_mode: LoraMode | None = None,
     is_merged_dense: bool = False,
+    embodiment: str | None = None,
+    repo_id: str | None = None,
     num_steps: int = 10,
     default_prompt: str | None = None,
     pytorch_device: str | None = None,
@@ -80,6 +96,8 @@ def create_serving_policy(
         pretrained=pretrained,
         lora_mode=lora_mode,
         is_merged_dense=is_merged_dense,
+        embodiment=embodiment,
+        repo_id=repo_id,
         pytorch_compile_mode=pytorch_compile_mode,
     )
 
@@ -107,6 +125,8 @@ def parse_args():
     group.add_argument("--pretrained", choices=tuple(PRETRAINED_PRESETS), help="加载官方预训练模型作为 Baseline")
 
     parser.add_argument("--lora-mode", choices=LORA_MODES, default="both", help="加载未合并 JAX LoRA 时的消融模式")
+    parser.add_argument("--embodiment", default=None, help="机器人本体预设名或 JSON 路径（默认 LIBERO）")
+    parser.add_argument("--repo-id", default=None, help="覆盖数据集 repo_id")
     parser.add_argument("--merged-dense", action="store_true", help="声明 checkpoint 为已合并 LoRA 的 Dense JAX 权重")
     parser.add_argument("--num-steps", type=int, default=10, help="Flow Matching 去噪步数（常用消融: 10 / 5 / 3 / 1）")
     parser.add_argument(
@@ -133,6 +153,8 @@ def main():
         pretrained=args.pretrained,
         lora_mode=args.lora_mode,
         is_merged_dense=args.merged_dense,
+        embodiment=args.embodiment,
+        repo_id=args.repo_id,
         num_steps=args.num_steps,
         default_prompt=args.default_prompt,
         pytorch_device=args.pytorch_device,

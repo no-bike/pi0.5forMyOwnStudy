@@ -1,0 +1,16 @@
+{
+  "name": "so100_custom_demo",
+  "repo_id": "local/so100_pickplace_demo",
+  "state_dim": 6,
+  "action_dim": 6,
+  "action_horizon": 15,
+  "state_key": "observation.state",
+  "action_key": "action",
+  "prompt_from_task": true,
+  "default_prompt": "pick up the red block and place it in the box",
+  "camera_map": {
+    "base_0_rgb": "observation.images.top",
+    "left_wrist_0_rgb": "observation.images.wrist"
+  },
+  "delta_action_mask": [true, true, true, true, true, false]
+}
