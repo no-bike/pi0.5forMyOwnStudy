@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# Google Colab 实测一键装机脚本（解决 UV_SYSTEM_PYTHON 冲突与全部锁定版本依赖）
+# 用法（在 Colab 左下角 Terminal 中执行）：
+#   bash /content/work/pi0.5forMyOwnStudy/scripts/setup_colab.sh
+# 若需跑 LIBERO 闭环仿真，可加环境变量：
+#   WITH_LIBERO=1 bash /content/work/pi0.5forMyOwnStudy/scripts/setup_colab.sh
+
+set -euo pipefail
+
+# 关键：清除 Colab 预置的 uv 环境变量，确保 uv pip 装进独立 venv 而不是系统 Python 3.13
+unset UV_SYSTEM_PYTHON || true
+unset UV_BREAK_SYSTEM_PACKAGES || true
+
+WORK_DIR="${WORK_DIR:-/content/work}"
+VENV_DIR="${VENV_DIR:-/content/pi05_venv}"
+DRIVE_ROOT="${DRIVE_ROOT:-/content/drive/MyDrive/pi05_project}"
+WITH_LIBERO="${WITH_LIBERO:-0}"
+
+mkdir -p "${WORK_DIR}"
+if [[ -d "/content/drive/MyDrive" ]]; then
+  mkdir -p "${DRIVE_ROOT}/assets" "${DRIVE_ROOT}/checkpoints" "${DRIVE_ROOT}/eval_outputs"
+  echo "[OK] 检测到 Google Drive 已挂载，项目持久化目录：${DRIVE_ROOT}"
+else
+  echo "[提示] 未检测到 /content/drive/MyDrive，如需持久化 checkpoint 请先在左侧边栏点击挂载云端硬盘。"
+fi
+
+cd "${WORK_DIR}"
+
+if [[ ! -d "${WORK_DIR}/openpi" ]]; then
+  if [[ "${WITH_LIBERO}" == "1" ]]; then
+    git clone --recurse-submodules https://github.com/Physical-Intelligence/openpi.git
+  else
+    git clone https://github.com/Physical-Intelligence/openpi.git
+  fi
+elif [[ "${WITH_LIBERO}" == "1" ]]; then
+  git -C "${WORK_DIR}/openpi" submodule update --init --recursive
+fi
+
+if [[ ! -d "${WORK_DIR}/pi0.5forMyOwnStudy" ]]; then
+  git clone https://github.com/no-bike/pi0.5forMyOwnStudy.git
+else
+  git -C "${WORK_DIR}/pi0.5forMyOwnStudy" pull --ff-only || true
+fi
+
+pip install -q uv
+if [[ ! -d "${VENV_DIR}" ]]; then
+  uv venv "${VENV_DIR}" --python 3.11
+fi
+
+# shellcheck disable=SC1091
+source "${VENV_DIR}/bin/activate"
+
+uv pip install "numpy<2.0.0" "ml-dtypes==0.4.1" "tensorstore==0.1.74"
+uv pip install "jax[cuda12]==0.5.3"
+uv pip install "torch==2.7.1" "torchvision==0.22.1"
+uv pip install "transformers==4.53.2" "huggingface-hub==0.36.0"
+uv pip install \
+  "flax==0.10.2" "optax==0.2.5" "orbax-checkpoint==0.11.13" "augmax==0.3.4" \
+  "beartype==0.19.0" "einops>=0.8.0" "equinox>=0.11.8" "jaxtyping==0.2.36" \
+  "sentencepiece>=0.2.0" "tyro>=0.9.5" "wandb>=0.19.1" "tqdm-loggable>=0.2" \
+  "polars>=1.30.0" "pytest>=8.3.4" "imageio" "imageio-ffmpeg" \
+  "ml-collections==1.0.0" "numpydantic==1.8.1" "opencv-python==4.11.0.86" \
+  "flatbuffers==25.12.19" "treescope==0.1.11"
+uv pip install --no-deps "lerobot @ git+https://github.com/huggingface/lerobot@0cf864870cf29f4738d3ade893e6fd13fbd7cdb5"
+uv pip install \
+  "datasets<5" "pyarrow==22.0.0" "av>=14.2.0" "draccus==0.10.0" \
+  "jsonlines" "safetensors" "fsspec==2026.2.0" "gcsfs==2026.2.0"
+uv pip install -e "${WORK_DIR}/openpi/packages/openpi-client"
+uv pip install -e "${WORK_DIR}/openpi" --no-deps
+
+if [[ "${WITH_LIBERO}" == "1" ]]; then
+  echo "[可选] 正在安装 LIBERO 仿真评测依赖..."
+  uv pip install -r "${WORK_DIR}/openpi/examples/libero/requirements.txt" || true
+  uv pip install -e "${WORK_DIR}/openpi/third_party/libero" --no-deps || true
+fi
+
+python -c "import jax, torch; print('JAX:', jax.default_backend(), jax.devices()); print('Torch CUDA:', torch.cuda.is_available(), torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'none')"
+echo "============================================================"
+echo "环境就绪！后续激活命令: source ${VENV_DIR}/bin/activate"
+echo "============================================================"

@@ -44,7 +44,8 @@ def test_einsum_lora_merge_numerical_equivalence():
         wb_rand = jax.random.normal(k_b, variables["params"]["lora_b"].shape, dtype=jnp.float32) * 0.1
         lora_params = {"params": {"w": w_rand, "lora_a": wa_rand, "lora_b": wb_rand}}
 
-        out_lora = np.asarray(mod_lora.apply(lora_params, eqn, x))
+        with jax.default_matmul_precision("highest"):
+            out_lora = np.asarray(mod_lora.apply(lora_params, eqn, x))
 
         flat = {
             f"PaliGemma/llm/layers/attn/{name}/w": np.asarray(w_rand),
@@ -57,9 +58,11 @@ def test_einsum_lora_merge_numerical_equivalence():
 
         mod_dense = lora.Einsum(shape=shape, lora_config=None)
         dense_params = {"params": {"w": jnp.asarray(merged_flat[f"PaliGemma/llm/layers/attn/{name}/w"])}}
-        out_dense = np.asarray(mod_dense.apply(dense_params, eqn, x))
+        with jax.default_matmul_precision("highest"):
+            out_dense = np.asarray(mod_dense.apply(dense_params, eqn, x))
 
-        np.testing.assert_allclose(out_dense, out_lora, rtol=1e-5, atol=1e-5)
+        # GPU 上两步 einsum 与单步融合 einsum 存在极小浮点舍入差，使用 highest 精度并留足 fp32 容差
+        np.testing.assert_allclose(out_dense, out_lora, rtol=1e-4, atol=2e-4)
 
 
 def test_feedforward_lora_merge_numerical_equivalence():
@@ -80,7 +83,8 @@ def test_feedforward_lora_merge_numerical_equivalence():
         "linear_lora_a": jax.random.normal(k_la, variables["params"]["linear_lora_a"].shape, dtype=jnp.float32) * 0.1,
         "linear_lora_b": jax.random.normal(k_lb, variables["params"]["linear_lora_b"].shape, dtype=jnp.float32) * 0.1,
     }
-    out_lora = np.asarray(mod_lora.apply({"params": p}, x))
+    with jax.default_matmul_precision("highest"):
+        out_lora = np.asarray(mod_lora.apply({"params": p}, x))
 
     flat = {f"PaliGemma/llm/layers/mlp/{k}": np.asarray(v) for k, v in p.items()}
     merged_flat, _ = merge_lora_flat_params(flat)
@@ -89,9 +93,10 @@ def test_feedforward_lora_merge_numerical_equivalence():
         "linear": jnp.asarray(merged_flat["PaliGemma/llm/layers/mlp/linear"]),
     }
     mod_dense = lora.FeedForward(features=32, hidden_dim=64, lora_config=None)
-    out_dense = np.asarray(mod_dense.apply({"params": dense_p}, x))
+    with jax.default_matmul_precision("highest"):
+        out_dense = np.asarray(mod_dense.apply({"params": dense_p}, x))
 
-    np.testing.assert_allclose(out_dense, out_lora, rtol=1e-5, atol=1e-5)
+    np.testing.assert_allclose(out_dense, out_lora, rtol=1e-4, atol=2e-4)
 
 
 def test_full_pi05_param_tree_merge_matches_dense_keys():
