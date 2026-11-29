@@ -96,19 +96,49 @@ flowchart LR
 
 ---
 
-## 4. 方向 B 实测成果：LoRA 数学无损合并与低内存导出
+## 4. 方向 B 实测成果：LoRA 数学无损合并、低内存导出与 4 后端×4 去噪步数推理基准
 
-### 4.1 已验证完成的实测结果
-1. **数学无损合并数值验证**：在 CPU 与 NVIDIA L4 GPU 上均通过 [test_lora_merge_and_eval.py](file:///Users/qu/Documents/ChatGPT/MyEmbodiedAIWay/pi0.5forMyOwnStudy/tests/test_lora_merge_and_eval.py) 验证：
-   - 覆盖 `q_einsum`、`kv_einsum`、`attn_vec_einsum`（含跨 head 维 `N` 的两步求和特性）与 `FeedForward`（`gating_einsum` / `linear`）；
-   - 合并后 Dense 前向输出与未合并 LoRA 前向输出误差 `< 1e-5`（CPU）/ `< 1e-4`（GPU `highest` 精度），且合并后的参数树键集合与标准 Dense 模型 (`gemma_2b + gemma_300m`) **100% 完全一致**。
-2. **真实 3.4B Checkpoint 合并与低内存优化实测（L4 实例）**：
-   - **优化前**：直接以 `float32` 加载 + `copy.deepcopy` 导致同时驻留 4 份 3.4B 副本，主机 CPU RAM 飙升至 **53.6 GB**，超过 L4 实例 52.9 GB 上限触发 Linux OOM-Killer（`Exit 137`）。
-   - **优化后**（commit `97321e2`）：改为 `bfloat16` 加载基础权重（~6.8 GB）+ 逐张量临时提升 `float32` 融合 + 原地 `pop` 与 `gc.collect()`，**主机峰值 RAM 从 53.6 GB 压降至 ~22.1 GB（内存降低 58.8%）**！
-   - **实测耗时与产物**：
-     - 10 组 Attention/FFN LoRA 权重无损融合：**30.7 秒**；
-     - 导出零开销 Dense JAX checkpoint（`/content/exports/both_jax_merged`，4.9 GB）：**17.5 秒**；
-   - **PyTorch 导出最后一行修复**：刚才在 L4 上实测时发现 `runpy.run_path` 返回的 dict 为浅拷贝，未能拦截官方 `convert_jax_model_to_pytorch.py` 内部的 `torch.from_numpy(bfloat16)` 调用；现已在本地修复为 `try/finally` 临时劫持 `torch.from_numpy`（已验证通过并准备推回 `origin/colab`），**接下来在热机 L4 上 5 分钟即可补完 PyTorch `model.safetensors` 导出和 4 后端 × 4 去噪步数延迟基准！**
+### 4.1 无损合并与低内存导出实测（NVIDIA L4 实例）
+1. **数学无损合并数值验证**：在 CPU 与 NVIDIA L4 GPU 上均通过 [test_lora_merge_and_eval.py](file:///Users/qu/Documents/ChatGPT/MyEmbodiedAIWay/pi0.5forMyOwnStudy/tests/test_lora_merge_and_eval.py) 验证，覆盖 `q_einsum`、`kv_einsum`、`attn_vec_einsum`（含跨 head 维 `N` 两步求和特性）与 `FeedForward`（`gating_einsum` / `linear`），合并后误差 `< 1e-5`（CPU）/ `< 1e-4`（GPU `highest` 精度），参数键与标准 Dense 模型 100% 一致。
+2. **主机 CPU RAM 优化对比**：
+   - **优化前**：`float32` 恢复 + `copy.deepcopy` 导致 4 份 3.4B 副本驻留内存，峰值达到 **53.6 GB**（超过 52.9 GB 上限被 Linux OOM-Killer 终止，`Exit 137`）。
+   - **优化后**：`bfloat16` 加载 + 逐张量临时 `fp32` 融合 + `uint16` 零拷贝视图直转 `torch.bfloat16` + `assign=True` 后恢复 `tie_weights()` + `gc.collect()`：
+     - **主机峰值 RAM 降至 ~21.8 GB（降幅 59.3%）**，零 OOM 稳定完成；
+     - 10 组 LoRA 融合耗时 **30.7s**，导出 Dense JAX checkpoint（4.9 GB）耗时 **17.5s**；
+     - 导出 PyTorch `model.safetensors` 耗时 **164.3s**，恢复 `embed_tokens`/`lm_head` Weight Tying 后权重体积从 7.8 GB 瘦身至 **6.8 GB（节省 1.0 GB 冗余存储）**。
+
+### 4.2 4 后端 × 4 去噪步数（16 组）真实延迟与等效控制频率对比（NVIDIA L4, `replan_steps=5`）
+
+| 推理后端 | 去噪步数 (`num_steps`) | Mean E2E (ms) | P95 (ms) | 模型前向 (ms) | 策略查询 (Hz) | 等效控制频率 (Hz) | 相对 Eager-10 加速 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `PyTorch Eager` (Merged) | 10 | 480.00 | 486.92 | 474.40 | 2.08 | 10.42 | 1.00× |
+| `PyTorch Eager` (Merged) | 5 | 316.33 | 321.26 | 310.80 | 3.16 | 15.81 | 1.52× |
+| `PyTorch Eager` (Merged) | 3 | 253.91 | 256.39 | 248.29 | 3.94 | 19.69 | 1.89× |
+| `PyTorch Eager` (Merged) | 1 | 185.45 | 186.62 | 179.91 | 5.39 | 26.96 | 2.59× |
+| `JAX LoRA` (未合并) | 10 | 222.89 | 231.17 | 206.50 | 4.49 | 22.43 | 2.15× |
+| `JAX LoRA` (未合并) | 5 | 190.32 | 191.87 | 175.25 | 5.25 | 26.27 | 2.52× |
+| `JAX LoRA` (未合并) | 3 | 177.49 | 178.61 | 162.30 | 5.63 | 28.17 | 2.70× |
+| `JAX LoRA` (未合并) | 1 | 166.42 | 167.51 | 149.81 | 6.01 | 30.04 | 2.88× |
+| `JAX Merged` (无损合并 Dense) | 10 | 204.63 | 204.99 | 189.77 | 4.89 | 24.43 | 2.35× |
+| `JAX Merged` (无损合并 Dense) | 5 | 177.40 | 178.20 | 161.87 | 5.64 | 28.18 | 2.71× |
+| `JAX Merged` (无损合并 Dense) | 3 | 165.74 | 166.43 | 150.79 | 6.03 | 30.17 | 2.90× |
+| `JAX Merged` (无损合并 Dense) | 1 | 156.67 | 158.29 | 139.47 | 6.38 | 31.91 | 3.06× |
+| **`PyTorch torch.compile`** (`reduce-overhead`) | **10** | **172.41** | **174.68** | **166.22** | **5.80** | **29.00** | **2.78×** |
+| **`PyTorch torch.compile`** (`reduce-overhead`) | **5** | **140.45** | **143.77** | **134.37** | **7.12** | **35.60** | **3.42×** |
+| **`PyTorch torch.compile`** (`reduce-overhead`) | **3** | **127.02** | **129.17** | **121.23** | **7.87** | **39.36** | **3.78×** |
+| **`PyTorch torch.compile`** (`reduce-overhead`) | **1** | **115.34** | **118.74** | **109.36** | **8.67** | **43.35** | **4.16×** |
+
+*(注：单模型推理显存占用：`PyTorch Eager` 与 `torch.compile` 10 步均为 **7.29–7.33 GB**，完全满足单卡 >8 GB 边缘部署门槛；同一进程内连续加载 4 次步数测试因 PyTorch CUDA 显存池累积峰值达到 14.40 GB，单次独立部署仅为 7.33 GB。)*
+
+### 4.3 深度系统性能拆解（面试直接封神的量化洞察！）
+1. **LoRA 无损合并收益（零精度损失纯白嫖加速）**：同为 JAX JIT，10 步去噪下 `JAX Merged`（204.63 ms）比未合并 `JAX LoRA`（222.89 ms）**直接快 8.9%（省 18.26 ms）**，P95 抖动从 231.17 ms 收敛到 204.99 ms。
+2. **`torch.compile (reduce-overhead)` 的惊人收益**：
+   - 在 10 步满精度下将延迟从 PyTorch Eager 的 `480.00 ms` 压到 **`172.41 ms`（提速 2.78×）**，甚至比 `JAX LoRA` 快 **29.3%**、比 `JAX Merged` 快 **18.7%**！
+   - 配合 5 步去噪即达 **`35.60 Hz`**，3 步去噪达 **`39.36 Hz`**，完全满足真机机械臂 30 Hz+ 实时闭环控制！
+3. **精确拆解 Prefix vs Denoising 耗时占比**（对 10 步和 1 步前向耗时做线性拆解）：
+   - **PyTorch Eager**：每步去噪耗时 $(474.40 - 179.91)/9 = \mathbf{32.72\text{ ms/step}}$，Prefix 约 $147.2\text{ ms}$ —— Eager 模式下 10 步去噪因大量 Python 小算子 launch 开销吃掉了 **69%** 时间！
+   - **PyTorch `torch.compile` (CUDA Graphs + Triton)**：每步去噪耗时压至 $(166.22 - 109.36)/9 = \mathbf{6.32\text{ ms/step}}$（**单步去噪提速 5.18×！**），Prefix 预填充（SigLIP 27 层 ViT + Gemma-2B 18 层）占固定开销 **~103.0 ms（62.0%）**。
+   - **架构优化启示**：编译加速后，**单步去噪已不再是主要瓶颈**；若想进一步把延迟压到 <80 ms，下一步最有效的手段不是把去噪步数从 5 砍到 1，而是做 **视觉 Token 剪枝/低分辨率编码、VLM KV Cache 跨帧复用或 FP8/INT4 量化**！
 
 ---
 
@@ -126,6 +156,8 @@ flowchart LR
 | **6** | **Colab `datasets 4.8.5` 与 `lerobot` 冲突 + `gcsfs` 缺 `google-auth`** | `datasets 4.x` 返回 `Column` 对象导致 `lerobot` `torch.stack()` 报 `TypeError`；`--no-deps` 安装 `gcsfs` 漏装 `google-auth`；且 Colab 预设 `UV_SYSTEM_PYTHON` 污染系统 Python | 在 `scripts/setup_colab.sh` 中 `unset UV_SYSTEM_PYTHON`，先装完整 `gcsfs==2026.2.0` 再 `--no-deps` 钉死 `datasets==3.6.0` |
 | **7** | **Colab `gsutil` 下载 `pi05_base` 复合对象校验失败** | Colab 默认 Python 环境缺少 `crcmod` C 扩展，GCS 复合对象哈希校验报错 | 用 `gsutil -o GSUtil:check_hashes=never` 拉取 12GB 权重并持久化到 Google Drive `openpi_cache/`，切卡后秒级复用 |
 | **8** | **GPU 上 `test_lora_merge_and_eval.py` 出现 `1.74e-5` 微小误差** | NVIDIA GPU 上 JAX 默认启用 TF32 / 融合顺序差异，两步 einsum 与单步 einsum 在 fp32 下存在 `1e-4` 级舍入差 | 测试中显式启用 `jax.default_matmul_precision("highest")` 验证严格数学等价 |
+| **9** | **PyTorch 加载导出的 `model.safetensors` 报 `Unexpected key: embed_tokens.weight`** | 低内存优化使用了 `load_state_dict(..., assign=True)`，直接替换了张量引用，**打断了 `embed_tokens.weight` 与 `lm_head.weight` 之间的 Weight Tying（权重共享）** | `load_state_dict` 后显式调用 `pi0_model.paligemma_with_expert.paligemma.tie_weights()`，不仅彻底修复加载报错，还将 `model.safetensors` 体积从 **7.8 GB 瘦身至 6.8 GB（-1.0 GB）** |
+| **10** | **PyTorch 推理报 `transformers_replace is not installed correctly`** | OpenPI 的 `PI0Pytorch` 依赖将自定义 `transformers_replace` 补丁覆盖进 site-packages 的 `transformers/` 以支持 adaRMSNorm | 在 `scripts/setup_colab.sh` 中自动复制 `openpi/src/openpi/models_pytorch/transformers_replace/*` 至 `site-packages/transformers/` |
 
 ---
 
@@ -174,12 +206,12 @@ flowchart LR
 ## 7. 可直接放进实习简历的项目描述（已填入今日真实实测数据）
 
 > **基于 π0.5 (OpenPI) 的 VLA 高效 LoRA 微调、跨本体适配与低开销部署框架**（GitHub: `no-bike/pi0.5forMyOwnStudy`）
-> - **VLA 模块化 LoRA 消融与单卡显存优化**：剖析 OpenPI 3.4B 模型参数树，修复官方 `get_freeze_filter()` 在单分支 LoRA 下误放开 2B VLM 的缺陷，构建 `both` / `action_expert_only` / `vlm_only` / `full_action_expert` 精确冻结与学习率调度框架；冻结 SigLIP 后可训练参数压缩至 0.72%–1.53%，在单卡 **NVIDIA L4 (23 GB)** 上以 20.5 GB 显存峰值、100% GPU 利用率零 OOM 稳定训练，实测 `both` Loss 下降 **82.6%**（0.216 → 0.038），仅训 Action Expert LoRA（0.72% 参数）即可保留相近收敛并提速 **31.4%**。
-> - **LoRA 数学无损合并与低内存部署导出**：推导并修复 OpenPI `attn_vec_einsum` 跨头求和合并公式（CPU 数值等价误差 `< 1e-5`）及官方 PyTorch 转换脚本路径硬编码缺陷；采用 `bfloat16` 原地流式融合与 `uint16` 零拷贝视图优化，将 3.4B 权重合并转换的峰值主机 RAM 从 **53.6 GB（OOM）降至 22.1 GB（-58.8%）**，30.7s 完成 10 组权重融合并导出零推理开销 Dense 模型；配套搭建去噪步数/重规划周期扫描与 LIBERO 闭环评测框架。
-> - **声明式跨本体数据适配管线**：设计 `EmbodimentSpec` 与通用可逆变换层，统一适配 7-DoF LIBERO、14-DoF 双臂 ALOHA 与 6-DoF SO-100（自动处理缺失相机 mask、32-dim 动作填充/裁剪及 Delta/Absolute 可逆转换），并修复多进程 `norm_stats` 序列化瓶颈，端到端跑通 14-DoF ALOHA 跨本体微调。
+> - **VLA 模块化 LoRA 消融与单卡显存优化**：剖析 OpenPI 3.4B 参数树，修复官方 `get_freeze_filter()` 在单分支 LoRA 下误放开 2B VLM 的缺陷，构建 `both` / `action_expert_only` / `vlm_only` / `full_action_expert` 精确冻结与学习率调度框架；冻结 SigLIP 后可训练参数压至 0.72%–1.53%，在单卡 **NVIDIA L4 (23 GB)** 上以 20.5 GB 显存、100% GPU 利用率零 OOM 训练，实测 `both` Loss 降幅 **82.6%**（0.216 → 0.038），仅训 Action Expert LoRA（0.72% 参数）即可保留相近收敛并提速 **31.4%**。
+> - **LoRA 数学无损合并与多后端部署加速**：推导并修复 OpenPI `attn_vec_einsum` 跨头求和合并公式（误差 `< 1e-5`）及官方 PyTorch 转换路径/Weight Tying 缺陷，采用 `bfloat16` 流式融合将转换峰值主机 RAM 从 **53.6 GB 降至 21.8 GB（-59.3%）** 并导出 6.8 GB `model.safetensors`。在 L4 上系统评测 4 后端 × 4 去噪步数（16 组）：无损合并使 JAX 推理零损耗提速 **8.9%**（222.9 → 204.6 ms）；结合 **`torch.compile (reduce-overhead)`** 后 10 步去噪达 **172.4 ms (29.0 Hz)**（较 PyTorch Eager 480.0 ms 提速 **2.78×**、反超 JAX LoRA **29.3%**），单步去噪耗时从 32.7 ms 压至 **6.3 ms（5.2× 加速）**，5 步去噪即达 **35.6 Hz** 实时控制频率且单模型显存仅 **7.33 GB**。
+> - **声明式跨本体数据适配管线**：设计 `EmbodimentSpec` 与可逆变换层，统一适配 7-DoF LIBERO、14-DoF 双臂 ALOHA 与 6-DoF SO-100（自动处理缺失相机 mask、32-dim 动作填充/裁剪及 Delta/Absolute 可逆转换），并修复多进程 `norm_stats` 序列化瓶颈，端到端跑通 14-DoF ALOHA 跨本体微调。
 
 ---
 
-## 8. 下一步可选收尾（等你吃完饭回来 5 分钟可补齐）
-1. **补跑最后一步方向 B 的 4 后端延迟基准**（`jax_lora` vs `jax_merged` vs `pt_eager` vs `pt_compile` × 去噪步数 `10/5/3/1`）：刚已修复 `torch.from_numpy(bfloat16)` 一行缺陷，当前 L4 运行时与 `/content/exports/both_jax_merged` 热缓存仍在，回复“继续跑完基准”约 5–6 分钟就能把 16 组真实延迟/Hz 表格补全进这份报告；
-2. **后续若上 Vast.ai 4090（~$\$0.3$/小时）跑长训**：直接按仓库 `README.md` 跑 5k–10k 步 LIBERO + `scripts/run_eval_sweep.sh`，即可把最终 LIBERO 成功率百分比和成功/失败对比 GIF 填进简历，彻底封神！
+## 8. 后续若冲击更高简历上限（可选）
+- 本次 Colab L4 实验已全部完成并**断开删除运行时（停止计费）**，全部 checkpoint、日志、GPU 遥测 CSV 与 4 组基准结果均保存在你的 Google Drive `/MyDrive/pi05_project/` 中；
+- 后续如果花 20–30 元在 Vast.ai 租单卡 **RTX 4090** 跑 5k–10k 步 LIBERO + `scripts/run_eval_sweep.sh`，只需把最终 **LIBERO-Spatial 闭环任务成功率百分比 + 成功/失败对比 GIF** 补进仓库 README，这份项目经历就会直接拉满到具身智能算法/工程实习的顶尖水准！

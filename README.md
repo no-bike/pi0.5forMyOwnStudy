@@ -134,21 +134,22 @@ python custom_embodiment/convert_episodes_to_lerobot.py \
 
 ---
 
-## 实验结果记录表（上卡跑完后填入）
+## 实验结果汇总（NVIDIA L4 23GB 实测，详尽分析见 [docs/experiment_report.md](docs/experiment_report.md)）
 
-### A. VLA 模块化 LoRA 消融（LIBERO-Spatial）
-| 实验组 | 可训练参数 | 显存峰值 (GB) | 训练耗时 | LIBERO-Spatial 成功率 | 备注 |
-| --- | ---: | ---: | ---: | ---: | --- |
-| `pi05_base` (Zero-shot) | - | - | - | TBD | Baseline |
-| `both` (`freeze_vision=True`) | 52.15M (1.53%) | TBD | TBD | TBD | VLM + Action Expert LoRA |
-| `action_expert_only` (`freeze_vision=True`) | 24.28M (0.72%) | TBD | TBD | TBD | 冻结 2B VLM，仅训 Action Expert LoRA |
-| `vlm_only` (`freeze_vision=True`) | 30.03M (0.89%) | TBD | TBD | TBD | 冻结 300M Expert，仅训 VLM LoRA |
-
-### B. 推理加速与控制频率 Trade-off
-| 后端 | 去噪步数 | Replan 步数 | Mean 延迟 (ms) | 等效控制频率 (Hz) | 任务成功率 |
+### A. VLA 模块化 LoRA 消融（14-DoF `aloha_bimanual`, `bs=4`, `100 steps`, `freeze_vision=True`）
+| 实验组 | 可训练参数 | 峰值显存 (MiB) | 100 步耗时 | 初始 → 最低 Loss | 相对 `both` 提速 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| JAX LoRA | 10 | 5 | TBD | TBD | TBD |
-| JAX Merged Dense | 5 | 5 | TBD | TBD | TBD |
-| JAX Merged Dense | 3 | 5 | TBD | TBD | TBD |
-| PyTorch Eager (Merged) | 5 | 5 | TBD | TBD | TBD |
-| PyTorch `torch.compile` (Merged) | 5 | 5 | TBD | TBD | TBD |
+| `both` | 52.15M (1.53%) | 20,560 / 23,034 | 04:56 | 0.2162 → **0.0377** (-82.6%) | 1.00× |
+| `action_expert_only` | 24.28M (0.72%) | 20,542 / 23,034 | **03:23** | 0.2171 → 0.0419 (-80.7%) | **+31.4%** |
+| `vlm_only` | 30.03M (0.89%) | 20,540 / 23,034 | 03:36 | 0.2164 → 0.0397 (-81.7%) | **+27.0%** |
+
+### B. 推理加速与控制频率 Trade-off（NVIDIA L4, `replan_steps=5`, `bfloat16`）
+| 后端 | 去噪步数 | Mean E2E (ms) | P95 (ms) | 模型前向 (ms) | 等效控制频率 (Hz) | 相对 Eager-10 加速 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| PyTorch Eager (Merged) | 10 | 480.00 | 486.92 | 474.40 | 10.42 | 1.00× |
+| JAX LoRA (未合并) | 10 | 222.89 | 231.17 | 206.50 | 22.43 | 2.15× |
+| JAX Merged Dense | 10 | 204.63 | 204.99 | 189.77 | 24.43 | 2.35× |
+| **PyTorch `torch.compile` (Merged)** | **10** | **172.41** | **174.68** | **166.22** | **29.00** | **2.78×** |
+| **PyTorch `torch.compile` (Merged)** | **5** | **140.45** | **143.77** | **134.37** | **35.60** | **3.42×** |
+| **PyTorch `torch.compile` (Merged)** | **3** | **127.02** | **129.17** | **121.23** | **39.36** | **3.78×** |
+| **PyTorch `torch.compile` (Merged)** | **1** | **115.34** | **118.74** | **109.36** | **43.35** | **4.16×** |
