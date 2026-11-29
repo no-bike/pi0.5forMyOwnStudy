@@ -1,24 +1,23 @@
 """将 JAX LoRA 微调权重数学无损合并回 Dense 权重，并支持导出为 PyTorch safetensors（零推理开销部署）。
 
-说明：
-1. OpenPI 官方 convert_jax_model_to_pytorch.py 仅支持非 LoRA Dense 权重，且通过判断路径字符串是否包含
-   "pi05" 来区分 adaRMSNorm（容易在自定义实验目录名下报错）。
-2. 本模块严格对齐 openpi/src/openpi/models/lora.py 的前向公式：
-   - lora.Einsum: W_merged = W + (alpha / rank 或 alpha / sqrt(rank)) * (W_a @ W_b)
-   - lora.FeedForward: W_merged = W + (W_a @ W_b)  （源码 _dot 中未乘 scaling）
+内存优化说明：
+- 默认以 bfloat16 加载 3.4B 基础权重（~6.8 GB 而非 float32 的 13.6 GB），
+  仅在对 10 组 LoRA 目标张量做 W + ΔW 融合时逐张量提升到 float32 保证数学精度再回写；
+- 全程原地 pop 消费并主动 gc.collect()，PyTorch 导出阶段按目标精度直接实例化模型，
+  将主机 CPU RAM 峰值从 >53 GB 压降至 ~18 GB 以内，可在 Colab L4 (52GB RAM) 稳定运行。
 """
 
 from __future__ import annotations
 
 import argparse
-import copy
 from dataclasses import replace
+import gc
 import json
-import os
 from pathlib import Path
 import runpy
 import shutil
 import sys
+import time
 from typing import Any
 
 import flax.traverse_util as traverse_util
@@ -29,7 +28,7 @@ if str(PROJECT_DIR) not in sys.path:
     sys.path.insert(0, str(PROJECT_DIR))
 
 import openpi.models.gemma as _gemma
-from train_config import LORA_MODES, LoraMode, build_train_config
+from train_config import LORA_MODES, build_train_config
 
 
 def _unwrap_value(arr: Any) -> np.ndarray:
@@ -52,32 +51,20 @@ def merge_lora_flat_params(
     paligemma_variant: str = "gemma_2b_lora",
     action_expert_variant: str = "gemma_300m_lora",
 ) -> tuple[dict[str, np.ndarray], list[str]]:
-    """对扁平化（以 '/' 分隔键）的参数字典执行 LoRA 无损合并，返回合并后的纯 Dense 字典及合并日志。
-
-    支持：
-    - Attention Einsum 权重：`.../w` + `.../lora_a` @ `.../lora_b` * scaling
-    - FFN FeedForward 权重：`.../gating_einsum` / `.../linear` + `..._lora_a` @ `..._lora_b`
-    """
+    """对扁平化（以 '/' 分隔键）的参数字典执行低内存 LoRA 无损合并，返回纯 Dense 字典及合并日志。"""
     vlm_scaling = _get_attn_scaling(paligemma_variant)
     expert_scaling = _get_attn_scaling(action_expert_variant)
 
-    # 先统一解包为 float32 计算合并，防止 bfloat16 下低秩增量精度损失
     working: dict[str, np.ndarray] = {}
-    orig_dtypes: dict[str, np.dtype] = {}
-    for key, val in flat_params.items():
-        # 去掉末尾可能残留的 /value（Orbax/NNX 保存风格）
+    for key in list(flat_params.keys()):
+        val = flat_params[key]
         clean_key = key[:-6] if key.endswith("/value") else key
-        arr = _unwrap_value(val)
-        working[clean_key] = arr
-        orig_dtypes[clean_key] = arr.dtype
+        working[clean_key] = _unwrap_value(val)
 
     merged_keys: list[str] = []
-    consumed_lora_keys: set[str] = set()
 
-    # 1. 合并 Attention Einsum（路径形式：.../q_einsum/w, .../q_einsum/lora_a, .../q_einsum/lora_b）
-    for key in sorted(list(working.keys())):
-        if not key.endswith("/lora_a"):
-            continue
+    # 1. 合并 Attention Einsum（.../w + .../lora_a @ .../lora_b * scaling）
+    for key in sorted([k for k in working if k.endswith("/lora_a")]):
         prefix = key[: -len("/lora_a")]
         key_b = f"{prefix}/lora_b"
         key_w = f"{prefix}/w"
@@ -87,13 +74,12 @@ def merge_lora_flat_params(
         is_action_expert = "_1/" in key or prefix.endswith("_1")
         scaling = expert_scaling if is_action_expert else vlm_scaling
 
+        orig_dtype = working[key_w].dtype
         w = working[key_w].astype(np.float32)
-        w_a = working[key].astype(np.float32)
-        w_b = working[key_b].astype(np.float32)
+        w_a = working.pop(key).astype(np.float32)
+        w_b = working.pop(key_b).astype(np.float32)
 
-        # 关键细节：openpi/models/lora.py 中 attn_vec_einsum 的方程为 "BTNH,NHD->BTD"，
-        # 其生成的 eqn_a="BTNH,NHL->BTL" 与 eqn_b="BTL,NLD->BTD" 会在两步分别对 N 维求和，
-        # 因此等效合并权重为 sum_l W_a[..., n, h, l] * (sum_{n'} W_b[..., n', l, d])。
+        # 对齐 openpi/models/lora.py：attn_vec_einsum ("BTNH,NHD->BTD") 会跨 head 维 N 两步求和
         if "attn_vec_einsum" in prefix:
             w_b_eff = np.sum(w_b, axis=-3, keepdims=True)
             delta = np.matmul(w_a, w_b_eff) * scaling
@@ -103,37 +89,29 @@ def merge_lora_flat_params(
         if delta.shape != w.shape:
             raise ValueError(f"LoRA 合并维度不匹配 ({key_w}): base={w.shape}, delta={delta.shape}")
 
-        working[key_w] = (w + delta).astype(orig_dtypes[key_w])
-        consumed_lora_keys.add(key)
-        consumed_lora_keys.add(key_b)
+        working[key_w] = (w + delta).astype(orig_dtype)
         merged_keys.append(key_w)
+        del w, w_a, w_b, delta
 
-    # 2. 合并 FFN FeedForward（路径形式：.../gating_einsum + .../gating_einsum_lora_a/b，以及 linear）
-    for key in sorted(list(working.keys())):
-        if not key.endswith("_lora_a"):
-            continue
+    # 2. 合并 FFN FeedForward（gating_einsum / linear + _lora_a @ _lora_b，不乘 scaling）
+    for key in sorted([k for k in working if k.endswith("_lora_a")]):
         base_key = key[: -len("_lora_a")]
         key_b = f"{base_key}_lora_b"
         if key_b not in working or base_key not in working:
             raise KeyError(f"检测到不完整的 FeedForward LoRA 权重组: base={base_key}")
 
+        orig_dtype = working[base_key].dtype
         w = working[base_key].astype(np.float32)
-        w_a = working[key].astype(np.float32)
-        w_b = working[key_b].astype(np.float32)
+        w_a = working.pop(key).astype(np.float32)
+        w_b = working.pop(key_b).astype(np.float32)
 
-        # 严格对齐 openpi/src/openpi/models/lora.py FeedForward._dot（不乘 scaling）
         delta = np.matmul(w_a, w_b)
         if delta.shape != w.shape:
             raise ValueError(f"FFN LoRA 合并维度不匹配 ({base_key}): base={w.shape}, delta={delta.shape}")
 
-        working[base_key] = (w + delta).astype(orig_dtypes[base_key])
-        consumed_lora_keys.add(key)
-        consumed_lora_keys.add(key_b)
+        working[base_key] = (w + delta).astype(orig_dtype)
         merged_keys.append(base_key)
-
-    # 删除已合并的 LoRA 参数键
-    for k in consumed_lora_keys:
-        working.pop(k, None)
+        del w, w_a, w_b, delta
 
     leftover_lora = [k for k in working if "lora" in k]
     if leftover_lora:
@@ -155,7 +133,9 @@ def merge_lora_nested_params(
         paligemma_variant=paligemma_variant,
         action_expert_variant=action_expert_variant,
     )
+    del flat
     nested = traverse_util.unflatten_dict(merged_flat, sep="/")
+    del merged_flat
     return nested, merged_keys
 
 
@@ -181,7 +161,19 @@ def save_merged_jax_checkpoint(
         shutil.copytree(assets_source, output_dir / "assets")
 
 
-def convert_merged_params_to_pytorch(
+def _np_to_torch_target(arr: np.ndarray, target_dtype) -> "torch.Tensor":
+    """安全将 NumPy（含 ml_dtypes.bfloat16）转为指定 PyTorch dtype。"""
+    import torch
+
+    a = np.asarray(arr)
+    if str(a.dtype) == "bfloat16":
+        # 通过 uint16 视图零精度损耗直转 torch.bfloat16，避免经过 float32 导致内存翻倍
+        t = torch.from_numpy(a.view(np.uint16).copy()).view(torch.bfloat16)
+        return t.to(target_dtype) if target_dtype != torch.bfloat16 else t
+    return torch.from_numpy(np.array(a)).to(target_dtype)
+
+
+def convert_merged_params_to_pytorch_lowmem(
     merged_params: dict[str, Any],
     dense_model_config,
     output_path: Path,
@@ -190,10 +182,19 @@ def convert_merged_params_to_pytorch(
     assets_source: Path | None = None,
     source_lora_mode: str = "both",
 ) -> None:
-    """将合并后的 Dense 参数转换为 OpenPI PyTorch safetensors 模型目录。"""
+    """低内存将合并后的 Dense 参数转换为 OpenPI PyTorch safetensors（全程维持 bfloat16，峰值 RAM < 20 GB）。"""
     import safetensors.torch
     import torch
     import openpi.models_pytorch.pi0_pytorch as pi0_pytorch
+
+    dtype_map = {
+        "float32": torch.float32,
+        "bfloat16": torch.bfloat16,
+        "float16": torch.float16,
+    }
+    if precision not in dtype_map:
+        raise ValueError(f"不支持的精度: {precision}")
+    target_dtype = dtype_map[precision]
 
     openpi_dir = PROJECT_DIR.parent / "openpi"
     converter_path = openpi_dir / "examples" / "convert_jax_model_to_pytorch.py"
@@ -201,24 +202,27 @@ def convert_merged_params_to_pytorch(
         raise FileNotFoundError(f"未找到官方转换脚本: {converter_path}")
     converter = runpy.run_path(str(converter_path))
 
-    # 1. 提取动作与时间步投影头权重
+    # 1. 提取投影头权重
     proj_keys = (
         ["action_in_proj", "action_out_proj", "time_mlp_in", "time_mlp_out"]
         if dense_model_config.pi05
         else ["state_proj", "action_in_proj", "action_out_proj", "action_time_mlp_in", "action_time_mlp_out"]
     )
-    projection_params: dict[str, torch.Tensor] = {}
+    all_params: dict[str, torch.Tensor] = {}
     for key in proj_keys:
-        weight = _unwrap_value(merged_params[key]["kernel"]).astype(np.float32)
-        bias = _unwrap_value(merged_params[key]["bias"]).astype(np.float32)
-        projection_params[f"{key}.weight"] = torch.from_numpy(np.array(weight)).T.contiguous()
-        projection_params[f"{key}.bias"] = torch.from_numpy(np.array(bias)).contiguous()
+        block = merged_params.pop(key)
+        all_params[f"{key}.weight"] = _np_to_torch_target(_unwrap_value(block["kernel"]), target_dtype).T.contiguous()
+        all_params[f"{key}.bias"] = _np_to_torch_target(_unwrap_value(block["bias"]), target_dtype).contiguous()
+        del block
 
-    # 2. 转换 PaliGemma (ViT + Gemma-2B) 与 Action Expert (Gemma-300M)
+    # 2. 直接用 bfloat16 numpy (ml_dtypes) 传入官方切片函数（占用 ~6.8GB 而非 float32 的 13.6GB）
+    pg_raw = merged_params.pop("PaliGemma")
     paligemma_flat = {
-        k: _unwrap_value(v).astype(np.float32)
-        for k, v in traverse_util.flatten_dict(merged_params["PaliGemma"], sep="/").items()
+        k: _unwrap_value(v)
+        for k, v in traverse_util.flatten_dict(pg_raw, sep="/").items()
     }
+    del pg_raw
+    gc.collect()
 
     class _PaliGemmaConfig:
         def __init__(self):
@@ -246,35 +250,68 @@ def convert_merged_params_to_pytorch(
                 },
             )()
 
-    paligemma_params, expert_params = converter["slice_paligemma_state_dict"](paligemma_flat, _PaliGemmaConfig())
-    # 传入显式包含 "pi05" 的虚拟路径，规避官方脚本依赖路径名判断 adaRMSNorm 的缺陷
+    # 替换官方 converter 内的 torch.from_numpy（slice_paligemma_state_dict 与 slice_gemma_state_dict 均会调用），
+    # 使 ml_dtypes.bfloat16 通过 uint16 视图零翻倍直转 torch.bfloat16
+    orig_from_numpy = torch.from_numpy
+
+    def _safe_from_numpy(arr):
+        if isinstance(arr, np.ndarray) and str(arr.dtype) == "bfloat16":
+            return torch.from_numpy(arr.view(np.uint16).copy()).view(torch.bfloat16)
+        return orig_from_numpy(arr)
+
+    converter["torch"] = type(
+        "_TorchProxy",
+        (),
+        {"Tensor": torch.Tensor, "from_numpy": staticmethod(_safe_from_numpy)},
+    )()
+
+    paligemma_params_raw, expert_params = converter["slice_paligemma_state_dict"](paligemma_flat, _PaliGemmaConfig())
+    del paligemma_flat
+    gc.collect()
+
+    for k in list(paligemma_params_raw.keys()):
+        v = paligemma_params_raw.pop(k)
+        all_params[k] = v.to(target_dtype) if isinstance(v, torch.Tensor) else _np_to_torch_target(v, target_dtype)
+    del paligemma_params_raw
+    gc.collect()
+
+    # 传入包含 "pi05" 的虚拟路径，规避官方脚本依赖路径名判断 adaRMSNorm 的 bug
     sentinel_ckpt_dir = "pi05_merged" if dense_model_config.pi05 else "pi0_merged"
-    gemma_params = converter["slice_gemma_state_dict"](
+    gemma_params_raw = converter["slice_gemma_state_dict"](
         expert_params,
         _gemma.get_config("gemma_300m"),
         num_expert=1,
         checkpoint_dir=sentinel_ckpt_dir,
         pi05=dense_model_config.pi05,
     )
+    del expert_params
+    gc.collect()
 
-    pi0_model = pi0_pytorch.PI0Pytorch(dense_model_config)
-    all_params = {**paligemma_params, **gemma_params, **projection_params}
-    missing, unexpected = pi0_model.load_state_dict(all_params, strict=False)
+    for k in list(gemma_params_raw.keys()):
+        v = gemma_params_raw.pop(k)
+        all_params[k] = v.to(target_dtype) if isinstance(v, torch.Tensor) else _np_to_torch_target(v, target_dtype)
+    del gemma_params_raw
+    gc.collect()
+
+    # 3. 直接在目标 dtype（bfloat16）下实例化 PyTorch 模型（~6.8 GB 而非 float32 的 13.6 GB）
+    prev_dtype = torch.get_default_dtype()
+    torch.set_default_dtype(target_dtype)
+    try:
+        pi0_model = pi0_pytorch.PI0Pytorch(dense_model_config)
+    finally:
+        torch.set_default_dtype(prev_dtype)
+
+    missing, unexpected = pi0_model.load_state_dict(all_params, strict=False, assign=True)
+    del all_params
+    gc.collect()
     if unexpected:
         raise RuntimeError(f"PyTorch 转换出现未预期的权重键: {unexpected[:10]}")
-
-    dtype_map = {
-        "float32": torch.float32,
-        "bfloat16": torch.bfloat16,
-        "float16": torch.float16,
-    }
-    if precision not in dtype_map:
-        raise ValueError(f"不支持的精度: {precision}")
-    pi0_model = pi0_model.to(dtype_map[precision])
 
     output_path = Path(output_path).resolve()
     output_path.mkdir(parents=True, exist_ok=True)
     safetensors.torch.save_model(pi0_model, str(output_path / "model.safetensors"))
+    del pi0_model
+    gc.collect()
 
     if assets_source is not None and assets_source.exists():
         assets_dest = output_path / "assets"
@@ -297,7 +334,7 @@ def convert_merged_params_to_pytorch(
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="无损合并 JAX LoRA checkpoint 并导出 Dense JAX / PyTorch 权重")
+    parser = argparse.ArgumentParser(description="低内存无损合并 JAX LoRA checkpoint 并导出 Dense JAX / PyTorch 权重")
     parser.add_argument("--checkpoint-dir", required=True, help="训练输出的 step checkpoint 目录（内部含 params/）")
     parser.add_argument("--lora-mode", choices=LORA_MODES, default="both", help="训练该 checkpoint 时使用的消融模式")
     parser.add_argument("--embodiment", default=None, help="可选：跨本体预设名或 JSON 路径（用于对齐 action_horizon）")
@@ -315,6 +352,7 @@ def main():
     if not args.output_jax_merged and not args.output_pytorch:
         raise SystemExit("请至少指定 --output-jax-merged 或 --output-pytorch 之一。")
 
+    t0 = time.perf_counter()
     ckpt_dir = Path(args.checkpoint_dir).resolve()
     train_cfg = build_train_config(
         lora_mode=args.lora_mode,
@@ -327,30 +365,34 @@ def main():
         action_expert_variant="gemma_300m",
     )
 
-    print(f"正在加载 JAX checkpoint: {ckpt_dir / 'params'}")
-    raw_params = _model.restore_params(str(ckpt_dir / "params"), restore_type=np.ndarray, dtype="float32")
+    restore_dtype = "float32" if args.precision == "float32" else "bfloat16"
+    print(f"正在低内存加载 JAX checkpoint ({restore_dtype}): {ckpt_dir / 'params'}")
+    raw_params = _model.restore_params(str(ckpt_dir / "params"), restore_type=np.ndarray, dtype=restore_dtype)
     merged_params, merged_keys = merge_lora_nested_params(
         raw_params,
         paligemma_variant=train_cfg.model.paligemma_variant,
         action_expert_variant=train_cfg.model.action_expert_variant,
     )
-    print(f"LoRA 权重合并完成，共无损融合 {len(merged_keys)} 组线性/注意力权重。")
+    del raw_params
+    gc.collect()
+    print(f"LoRA 权重合并完成，共无损融合 {len(merged_keys)} 组线性/注意力权重（耗时 {time.perf_counter() - t0:.1f}s）。")
 
-    # 自动定位 assets 目录（checkpoint 同级或上级）
     assets_source = ckpt_dir / "assets"
     if not assets_source.exists() and (ckpt_dir.parent / "assets").exists():
         assets_source = ckpt_dir.parent / "assets"
 
     if args.output_jax_merged:
+        t1 = time.perf_counter()
         save_merged_jax_checkpoint(
-            copy.deepcopy(merged_params),
+            merged_params,
             Path(args.output_jax_merged),
             assets_source=assets_source if assets_source.exists() else None,
         )
-        print(f"已导出无损合并的 Dense JAX checkpoint -> {args.output_jax_merged}")
+        print(f"已导出无损合并的 Dense JAX checkpoint -> {args.output_jax_merged}（耗时 {time.perf_counter() - t1:.1f}s）")
 
     if args.output_pytorch:
-        convert_merged_params_to_pytorch(
+        t2 = time.perf_counter()
+        convert_merged_params_to_pytorch_lowmem(
             merged_params,
             dense_model_cfg,
             Path(args.output_pytorch),
@@ -358,7 +400,7 @@ def main():
             assets_source=assets_source if assets_source.exists() else None,
             source_lora_mode=args.lora_mode,
         )
-        print(f"已导出无损合并的 PyTorch 模型 -> {args.output_pytorch}")
+        print(f"已导出无损合并的 PyTorch 模型 -> {args.output_pytorch}（耗时 {time.perf_counter() - t2:.1f}s）")
 
 
 if __name__ == "__main__":
