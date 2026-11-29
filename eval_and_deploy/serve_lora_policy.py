@@ -1,0 +1,157 @@
+"""统一推理服务启动器：支持 JAX LoRA、合并后 Dense JAX、PyTorch (eager/compile) 及可调 Flow Matching 去噪步数。"""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import replace
+import logging
+from pathlib import Path
+import socket
+import sys
+
+PROJECT_DIR = Path(__file__).resolve().parent.parent
+if str(PROJECT_DIR) not in sys.path:
+    sys.path.insert(0, str(PROJECT_DIR))
+
+from openpi.policies import policy as _policy
+from openpi.policies import policy_config as _policy_config
+from openpi.serving import websocket_policy_server
+from openpi.training import config as _config
+from train_config import LORA_MODES, LoraMode, build_train_config
+
+
+PRETRAINED_PRESETS: dict[str, tuple[str, str]] = {
+    "pi05_base": ("pi05_libero", "gs://openpi-assets/checkpoints/pi05_base"),
+    "pi05_libero": ("pi05_libero", "gs://openpi-assets/checkpoints/pi05_libero"),
+}
+
+
+def resolve_policy_config(
+    *,
+    checkpoint_dir: str | None = None,
+    pretrained: str | None = None,
+    lora_mode: LoraMode | None = None,
+    is_merged_dense: bool = False,
+    pytorch_compile_mode: str | None = None,
+):
+    """根据加载来源自动组装匹配的 TrainConfig（无需修改官方 openpi 注册表）。"""
+    if pretrained is not None:
+        if pretrained not in PRETRAINED_PRESETS:
+            raise ValueError(f"不支持的 pretrained 预设: {pretrained}，可选: {tuple(PRETRAINED_PRESETS)}")
+        cfg_name, ckpt_uri = PRETRAINED_PRESETS[pretrained]
+        train_cfg = _config.get_config(cfg_name)
+        target_dir = ckpt_uri
+    else:
+        if not checkpoint_dir:
+            raise ValueError("必须指定 --checkpoint-dir 或 --pretrained。")
+        target_dir = checkpoint_dir
+        ckpt_path = Path(checkpoint_dir)
+        is_pytorch = (ckpt_path / "model.safetensors").exists()
+        if is_pytorch or is_merged_dense or lora_mode is None:
+            # PyTorch safetensors 或合并后的 Dense checkpoint 使用无 LoRA 的标准架构
+            train_cfg = _config.get_config("pi05_libero")
+        else:
+            train_cfg = build_train_config(lora_mode=lora_mode)
+
+    if pytorch_compile_mode is not None:
+        compile_val = None if pytorch_compile_mode == "none" else pytorch_compile_mode
+        train_cfg = replace(train_cfg, model=replace(train_cfg.model, pytorch_compile_mode=compile_val))
+
+    return train_cfg, target_dir
+
+
+def create_serving_policy(
+    *,
+    checkpoint_dir: str | None = None,
+    pretrained: str | None = None,
+    lora_mode: LoraMode | None = None,
+    is_merged_dense: bool = False,
+    num_steps: int = 10,
+    default_prompt: str | None = None,
+    pytorch_device: str | None = None,
+    pytorch_compile_mode: str | None = None,
+) -> _policy.Policy:
+    """加载策略并注入 Flow Matching 去噪步数等采样参数。"""
+    if num_steps <= 0:
+        raise ValueError(f"num_steps 必须为正整数，当前为: {num_steps}")
+
+    train_cfg, target_dir = resolve_policy_config(
+        checkpoint_dir=checkpoint_dir,
+        pretrained=pretrained,
+        lora_mode=lora_mode,
+        is_merged_dense=is_merged_dense,
+        pytorch_compile_mode=pytorch_compile_mode,
+    )
+
+    sample_kwargs = {"num_steps": num_steps}
+    logging.info(
+        "正在加载策略: dir=%s, paligemma=%s, action_expert=%s, num_steps=%d",
+        target_dir,
+        train_cfg.model.paligemma_variant,
+        train_cfg.model.action_expert_variant,
+        num_steps,
+    )
+    return _policy_config.create_trained_policy(
+        train_cfg,
+        target_dir,
+        sample_kwargs=sample_kwargs,
+        default_prompt=default_prompt,
+        pytorch_device=pytorch_device,
+    )
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description="启动 π0.5 LoRA / Dense / PyTorch WebSocket 推理服务")
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--checkpoint-dir", help="本地 checkpoint 目录（JAX LoRA / Dense JAX / PyTorch safetensors）")
+    group.add_argument("--pretrained", choices=tuple(PRETRAINED_PRESETS), help="加载官方预训练模型作为 Baseline")
+
+    parser.add_argument("--lora-mode", choices=LORA_MODES, default="both", help="加载未合并 JAX LoRA 时的消融模式")
+    parser.add_argument("--merged-dense", action="store_true", help="声明 checkpoint 为已合并 LoRA 的 Dense JAX 权重")
+    parser.add_argument("--num-steps", type=int, default=10, help="Flow Matching 去噪步数（常用消融: 10 / 5 / 3 / 1）")
+    parser.add_argument(
+        "--pytorch-compile-mode",
+        choices=("none", "default", "reduce-overhead", "max-autotune", "max-autotune-no-cudagraphs"),
+        default=None,
+        help="仅 PyTorch 权重生效：控制 torch.compile 模式（none 表示 eager 模式）",
+    )
+    parser.add_argument("--pytorch-device", default=None, help="PyTorch 推理设备（如 cuda / cpu）")
+    parser.add_argument("--default-prompt", default=None, help="输入缺少 prompt 时的默认指令")
+    parser.add_argument("--host", default="0.0.0.0")
+    parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--record", action="store_true", help="将推理输入输出记录到本地用于排查")
+    parser.add_argument("--record-dir", default="policy_records")
+    return parser.parse_args()
+
+
+def main():
+    logging.basicConfig(level=logging.INFO, force=True)
+    args = parse_args()
+
+    policy = create_serving_policy(
+        checkpoint_dir=args.checkpoint_dir,
+        pretrained=args.pretrained,
+        lora_mode=args.lora_mode,
+        is_merged_dense=args.merged_dense,
+        num_steps=args.num_steps,
+        default_prompt=args.default_prompt,
+        pytorch_device=args.pytorch_device,
+        pytorch_compile_mode=args.pytorch_compile_mode,
+    )
+
+    if args.record:
+        policy = _policy.PolicyRecorder(policy, args.record_dir)
+
+    hostname = socket.gethostname()
+    logging.info("策略服务启动在 %s:%d (host=%s, num_steps=%d)", args.host, args.port, hostname, args.num_steps)
+    server = websocket_policy_server.WebsocketPolicyServer(
+        policy=policy,
+        host=args.host,
+        port=args.port,
+        metadata={**policy.metadata, "num_steps": args.num_steps},
+    )
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
