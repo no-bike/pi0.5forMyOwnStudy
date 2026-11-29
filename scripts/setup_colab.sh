@@ -14,6 +14,7 @@ unset UV_BREAK_SYSTEM_PACKAGES || true
 WORK_DIR="${WORK_DIR:-/content/work}"
 VENV_DIR="${VENV_DIR:-/content/pi05_venv}"
 DRIVE_ROOT="${DRIVE_ROOT:-/content/drive/MyDrive/pi05_project}"
+REPO_BRANCH="${REPO_BRANCH:-colab}"
 WITH_LIBERO="${WITH_LIBERO:-0}"
 
 mkdir -p "${WORK_DIR}"
@@ -37,9 +38,11 @@ elif [[ "${WITH_LIBERO}" == "1" ]]; then
 fi
 
 if [[ ! -d "${WORK_DIR}/pi0.5forMyOwnStudy" ]]; then
-  git clone https://github.com/no-bike/pi0.5forMyOwnStudy.git
+  git clone -b "${REPO_BRANCH}" https://github.com/no-bike/pi0.5forMyOwnStudy.git
 else
-  git -C "${WORK_DIR}/pi0.5forMyOwnStudy" pull --ff-only || true
+  git -C "${WORK_DIR}/pi0.5forMyOwnStudy" fetch origin "${REPO_BRANCH}" || true
+  git -C "${WORK_DIR}/pi0.5forMyOwnStudy" checkout "${REPO_BRANCH}" || true
+  git -C "${WORK_DIR}/pi0.5forMyOwnStudy" pull --ff-only origin "${REPO_BRANCH}" || true
 fi
 
 pip install -q uv
