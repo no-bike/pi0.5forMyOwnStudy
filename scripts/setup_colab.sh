@@ -16,6 +16,7 @@ VENV_DIR="${VENV_DIR:-/content/pi05_venv}"
 DRIVE_ROOT="${DRIVE_ROOT:-/content/drive/MyDrive/pi05_project}"
 REPO_BRANCH="${REPO_BRANCH:-colab}"
 WITH_LIBERO="${WITH_LIBERO:-0}"
+WITH_ALOHA_SIM="${WITH_ALOHA_SIM:-0}"
 
 mkdir -p "${WORK_DIR}"
 if [[ -d "/content/drive/MyDrive" ]]; then
@@ -82,6 +83,11 @@ if [[ "${WITH_LIBERO}" == "1" ]]; then
   echo "[可选] 正在安装 LIBERO 仿真评测依赖..."
   uv pip install -r "${WORK_DIR}/openpi/examples/libero/requirements.txt" || true
   uv pip install -e "${WORK_DIR}/openpi/third_party/libero" --no-deps || true
+fi
+
+if [[ "${WITH_ALOHA_SIM}" == "1" ]]; then
+  echo "[可选] 正在安装 ALOHA-Sim (gym-aloha + MuJoCo) 仿真依赖..."
+  uv pip install "mujoco>=3.1.0" "dm-control" "gymnasium==0.29.1" "gym-aloha" || true
 fi
 
 python -c "import jax, torch; print('JAX:', jax.default_backend(), jax.devices()); print('Torch CUDA:', torch.cuda.is_available(), torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'none')"
