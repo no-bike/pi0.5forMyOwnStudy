@@ -63,8 +63,10 @@ uv pip install \
   "flatbuffers==25.12.19" "treescope==0.1.11"
 uv pip install --no-deps "lerobot @ git+https://github.com/huggingface/lerobot@0cf864870cf29f4738d3ade893e6fd13fbd7cdb5"
 uv pip install \
-  "datasets<5" "pyarrow==22.0.0" "av>=14.2.0" "draccus==0.10.0" \
-  "jsonlines" "safetensors" "fsspec==2026.2.0" "gcsfs==2026.2.0"
+  "datasets==3.6.0" "pyarrow==22.0.0" "av>=14.2.0" "draccus==0.10.0" \
+  "jsonlines" "safetensors"
+# 规避 datasets 3.6.0 与 gcsfs 对 fsspec 版本的上限冲突
+uv pip install --no-deps "fsspec==2026.2.0" "gcsfs==2026.2.0"
 uv pip install -e "${WORK_DIR}/openpi/packages/openpi-client"
 uv pip install -e "${WORK_DIR}/openpi" --no-deps
 
