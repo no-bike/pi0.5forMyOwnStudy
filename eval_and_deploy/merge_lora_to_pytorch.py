@@ -300,6 +300,8 @@ def parse_args():
     parser = argparse.ArgumentParser(description="无损合并 JAX LoRA checkpoint 并导出 Dense JAX / PyTorch 权重")
     parser.add_argument("--checkpoint-dir", required=True, help="训练输出的 step checkpoint 目录（内部含 params/）")
     parser.add_argument("--lora-mode", choices=LORA_MODES, default="both", help="训练该 checkpoint 时使用的消融模式")
+    parser.add_argument("--embodiment", default=None, help="可选：跨本体预设名或 JSON 路径（用于对齐 action_horizon）")
+    parser.add_argument("--action-horizon", type=int, default=None, help="可选：显式覆盖 action_horizon")
     parser.add_argument("--output-jax-merged", default=None, help="可选：导出合并后的纯 Dense JAX checkpoint 目录")
     parser.add_argument("--output-pytorch", default=None, help="可选：导出合并后的 PyTorch safetensors 目录")
     parser.add_argument("--precision", choices=("float32", "bfloat16", "float16"), default="bfloat16")
@@ -314,7 +316,11 @@ def main():
         raise SystemExit("请至少指定 --output-jax-merged 或 --output-pytorch 之一。")
 
     ckpt_dir = Path(args.checkpoint_dir).resolve()
-    train_cfg = build_train_config(lora_mode=args.lora_mode)
+    train_cfg = build_train_config(
+        lora_mode=args.lora_mode,
+        embodiment=args.embodiment,
+        action_horizon=args.action_horizon,
+    )
     dense_model_cfg = replace(
         train_cfg.model,
         paligemma_variant="gemma_2b",

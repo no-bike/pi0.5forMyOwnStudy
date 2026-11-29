@@ -34,6 +34,7 @@ def resolve_policy_config(
     is_merged_dense: bool = False,
     embodiment: str | None = None,
     repo_id: str | None = None,
+    action_horizon: int | None = None,
     pytorch_compile_mode: str | None = None,
 ):
     """根据加载来源自动组装匹配的 TrainConfig（无需修改官方 openpi 注册表）。"""
@@ -52,7 +53,12 @@ def resolve_policy_config(
         if is_pytorch or is_merged_dense or lora_mode is None:
             # PyTorch safetensors 或合并后的 Dense checkpoint 使用无 LoRA 的标准架构
             base_cfg = (
-                build_train_config(lora_mode="full_action_expert", embodiment=embodiment, repo_id=repo_id)
+                build_train_config(
+                    lora_mode="full_action_expert",
+                    embodiment=embodiment,
+                    repo_id=repo_id,
+                    action_horizon=action_horizon,
+                )
                 if embodiment is not None
                 else _config.get_config("pi05_libero")
             )
@@ -65,7 +71,15 @@ def resolve_policy_config(
                 ),
             )
         else:
-            train_cfg = build_train_config(lora_mode=lora_mode, embodiment=embodiment, repo_id=repo_id)
+            train_cfg = build_train_config(
+                lora_mode=lora_mode,
+                embodiment=embodiment,
+                repo_id=repo_id,
+                action_horizon=action_horizon,
+            )
+
+    if action_horizon is not None and train_cfg.model.action_horizon != action_horizon:
+        train_cfg = replace(train_cfg, model=replace(train_cfg.model, action_horizon=action_horizon))
 
     if pytorch_compile_mode is not None:
         compile_val = None if pytorch_compile_mode == "none" else pytorch_compile_mode
@@ -82,6 +96,7 @@ def create_serving_policy(
     is_merged_dense: bool = False,
     embodiment: str | None = None,
     repo_id: str | None = None,
+    action_horizon: int | None = None,
     num_steps: int = 10,
     default_prompt: str | None = None,
     pytorch_device: str | None = None,
@@ -98,6 +113,7 @@ def create_serving_policy(
         is_merged_dense=is_merged_dense,
         embodiment=embodiment,
         repo_id=repo_id,
+        action_horizon=action_horizon,
         pytorch_compile_mode=pytorch_compile_mode,
     )
 

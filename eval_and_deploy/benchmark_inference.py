@@ -41,12 +41,32 @@ def _try_get_peak_gpu_mem_mb() -> float | None:
     return None
 
 
+def _make_sample_for_embodiment(embodiment: str | None) -> dict:
+    """根据本体生成匹配的随机推理样本。"""
+    if embodiment is None or embodiment == "libero_franka":
+        return libero_policy.make_libero_example()
+    from custom_embodiment.robot_spec import load_embodiment_spec
+
+    spec = load_embodiment_spec(embodiment)
+    images = {
+        slot: np.random.randint(0, 256, size=(224, 224, 3), dtype=np.uint8)
+        for slot in spec.camera_map
+    }
+    return {
+        "state": np.random.uniform(-1.0, 1.0, size=(spec.state_dim,)).astype(np.float32),
+        "images": images,
+        "prompt": spec.default_prompt or "perform manipulation task",
+    }
+
+
 def benchmark_single_setting(
     *,
     checkpoint_dir: str | None,
     pretrained: str | None,
     lora_mode: str,
     is_merged_dense: bool,
+    embodiment: str | None,
+    action_horizon: int | None,
     num_steps: int,
     replan_steps: int,
     warmup: int,
@@ -60,12 +80,14 @@ def benchmark_single_setting(
         pretrained=pretrained,
         lora_mode=lora_mode,
         is_merged_dense=is_merged_dense,
+        embodiment=embodiment,
+        action_horizon=action_horizon,
         num_steps=num_steps,
         pytorch_compile_mode=pytorch_compile_mode,
         pytorch_device=pytorch_device,
     )
 
-    sample = libero_policy.make_libero_example()
+    sample = _make_sample_for_embodiment(embodiment)
     for _ in range(warmup):
         policy.infer(sample)
 
@@ -119,6 +141,8 @@ def parse_args():
 
     parser.add_argument("--label", default="pi05_benchmark")
     parser.add_argument("--lora-mode", choices=LORA_MODES, default="both")
+    parser.add_argument("--embodiment", default=None, help="机器人本体预设名或 JSON 路径（默认 LIBERO）")
+    parser.add_argument("--action-horizon", type=int, default=None, help="覆盖 action_horizon")
     parser.add_argument("--merged-dense", action="store_true")
     parser.add_argument("--num-steps-list", type=int, nargs="+", default=[10, 5, 3, 1], help="要扫描的去噪步数列表")
     parser.add_argument("--replan-steps", type=int, default=5, help="计算等效控制频率用的重规划步数")
@@ -143,6 +167,8 @@ def main():
             pretrained=args.pretrained,
             lora_mode=args.lora_mode,
             is_merged_dense=args.merged_dense,
+            embodiment=args.embodiment,
+            action_horizon=args.action_horizon,
             num_steps=num_steps,
             replan_steps=args.replan_steps,
             warmup=args.warmup,
