@@ -154,12 +154,16 @@ python custom_embodiment/convert_episodes_to_lerobot.py \
 | **PyTorch `torch.compile` (Merged)** | **3** | **127.02** | **129.17** | **121.23** | **39.36** | **3.78×** |
 | **PyTorch `torch.compile` (Merged)** | **1** | **115.34** | **118.74** | **109.36** | **43.35** | **4.16×** |
 
-### C. 双 MuJoCo 无头闭环仿真评测（230 局真实物理仿真，NVIDIA L4, `replan_steps=5`）
-| 仿真套件 & 配置 | 去噪步数 | 评测局数 | 闭环成功率 | 端到端 Mean 延迟 (ms) | 等效控制频率 (Hz) |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| LIBERO-Spatial `pi05_base` (Zero-shot) | 10 | 50 | 0.00% (0/50) | 209.82 | 23.83 |
-| LIBERO-Spatial `pi05_libero` | 10 | 50 | **100.00% (50/50)** | 206.43 | 24.22 |
-| LIBERO-Spatial `pi05_libero` | 5 | 50 | **96.00% (48/50)** | 177.52 | 28.17 |
-| **LIBERO-Spatial `pi05_libero`** | **3** | **50** | **100.00% (50/50)** | **165.08** | **30.29** |
-| ALOHA-Sim `aloha_lora_s100` (100 步短训) | 5 | 15 | 0.00% (`mean_max_reward=0.000`) | 194.16 | 25.75 |
-| ALOHA-Sim `aloha_lora_s1200` (1,200 步长训, Loss=0.0255) | 5 | 15 | 0.00% (`mean_max_reward=0.067`) | 196.23 | 25.48 |
+### C. 双 MuJoCo 无头闭环仿真评测（290 局真实物理仿真，NVIDIA L4）
+| 仿真套件 & 配置 | 去噪步数 / Replan | 评测局数 | 闭环表现（成功率 / 最高阶段奖励） | 端到端 Mean 延迟 (ms) | 等效控制频率 (Hz) |
+| --- | ---: | ---: | --- | ---: | ---: |
+| LIBERO-Spatial `pi05_base` (Zero-shot) | 10 / 5 | 50 | 0.00% (0/50) | 209.82 | 23.83 |
+| LIBERO-Spatial `pi05_libero` | 10 / 5 | 50 | **100.00% (50/50)** | 206.43 | 24.22 |
+| LIBERO-Spatial `pi05_libero` | 5 / 5 | 50 | **96.00% (48/50)** | 177.52 | 28.17 |
+| **LIBERO-Spatial `pi05_libero`** | **3 / 5** | **50** | **100.00% (50/50)** | **165.08** | **30.29** |
+| ALOHA-Sim `step 100` (Loss 0.0377) | 5 / 5 | 15 | `mean_max_reward = 0.000` (0 交互) | 194.16 | 25.75 |
+| ALOHA-Sim `step 1,200` (Loss 0.0255) | 5 / 5 | 15 | `mean_max_reward = 0.067` (最高 1.0) | 196.23 | 25.48 |
+| ALOHA-Sim `step 3,000` (Loss 0.0248) | 5 / 5 | 15 | `mean_max_reward = 0.133` (最高 2.0 抓起) | 193.28 | 25.87 |
+| **ALOHA-Sim `step 4,999` (Loss 0.0226)** | **5 / 5** | **15** | **`mean_max_reward = 0.267`** (3 局交互，最高 2.0) | **193.88** | **25.79** |
+| ALOHA-Sim `step 4,999` (`replan=2`) | 5 / 2 | 15 | `mean_max_reward = 0.133` (最高 2.0) | 195.86 | 10.21 |
+| ALOHA-Sim `step 4,999` (`replan=10`) | 5 / 10 | 15 | `mean_max_reward = 0.000` (开环过长跑偏) | 195.77 | 51.08 |
