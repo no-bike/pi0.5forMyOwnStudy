@@ -62,7 +62,7 @@ uv pip install \
   "flax==0.10.2" "optax==0.2.5" "orbax-checkpoint==0.11.13" "augmax==0.3.4" \
   "beartype==0.19.0" "einops>=0.8.0" "equinox>=0.11.8" "jaxtyping==0.2.36" \
   "sentencepiece>=0.2.0" "tyro>=0.9.5" "wandb>=0.19.1" "tqdm-loggable>=0.2" \
-  "polars>=1.30.0" "pytest>=8.3.4" "imageio" "imageio-ffmpeg" \
+  "polars>=1.30.0" "pandas==2.3.3" "pytest>=8.3.4" "imageio" "imageio-ffmpeg" \
   "ml-collections==1.0.0" "numpydantic==1.8.1" "opencv-python==4.11.0.86" \
   "flatbuffers==25.12.19" "treescope==0.1.11"
 uv pip install --no-deps "lerobot @ git+https://github.com/huggingface/lerobot@0cf864870cf29f4738d3ade893e6fd13fbd7cdb5"
@@ -99,6 +99,7 @@ if [[ "${WITH_LIBERO}" == "1" ]]; then
     -e "${WORK_DIR}/openpi/packages/openpi-client"
   VIRTUAL_ENV="${LIBERO_VENV}" uv pip install --python "${LIBERO_VENV}/bin/python" \
     -e "${WORK_DIR}/openpi/third_party/libero" --no-deps
+  echo "${WORK_DIR}/openpi/third_party/libero" > "${LIBERO_VENV}/lib/python3.8/site-packages/libero_src.pth"
 
   # 预写 LIBERO 配置文件，防止首次 import 触发交互式 input() 卡死
   mkdir -p /tmp/libero
