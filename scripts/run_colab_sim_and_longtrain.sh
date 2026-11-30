@@ -34,6 +34,13 @@ fi
 
 export XLA_PYTHON_CLIENT_MEM_FRACTION="${XLA_PYTHON_CLIENT_MEM_FRACTION:-0.9}"
 export MUJOCO_GL="${MUJOCO_GL:-egl}"
+export LIBERO_CONFIG_PATH="/tmp/libero"
+
+PI05_PY="/content/pi05_venv/bin/python"
+ALOHA_PY="/content/aloha_venv/bin/python"
+LIBERO_PY="/content/libero_venv/bin/python"
+if [[ ! -x "${ALOHA_PY}" ]]; then ALOHA_PY="${PI05_PY}"; fi
+if [[ ! -x "${LIBERO_PY}" ]]; then LIBERO_PY="${PI05_PY}"; fi
 
 GPU_NAME="$(nvidia-smi --query-gpu=name --format=csv,noheader | head -n 1 | xargs)"
 GPU_MEM_MB="$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits | head -n 1 | xargs)"
@@ -136,7 +143,7 @@ run_aloha_eval_pair() {
   trap "kill ${spid} 2>/dev/null || true" RETURN
 
   if wait_for_port "${port}"; then
-    python eval_and_deploy/eval_aloha_sim.py \
+    "${ALOHA_PY}" eval_and_deploy/eval_aloha_sim.py \
       --exp-label "${label}" \
       --host 127.0.0.1 \
       --port "${port}" \
@@ -184,7 +191,7 @@ run_libero_eval_case() {
   trap "kill ${spid} 2>/dev/null || true" RETURN
 
   if wait_for_port "${port}"; then
-    python eval_and_deploy/eval_libero.py \
+    PYTHONPATH="/content/work/openpi/third_party/libero:${PROJECT_DIR}" "${LIBERO_PY}" eval_and_deploy/eval_libero.py \
       --exp-label "${label}" \
       --host 127.0.0.1 \
       --port "${port}" \

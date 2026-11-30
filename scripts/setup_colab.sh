@@ -80,14 +80,50 @@ SITE_PKGS="$(python -c 'import site; print(site.getsitepackages()[0])')"
 cp -r "${WORK_DIR}/openpi/src/openpi/models_pytorch/transformers_replace/"* "${SITE_PKGS}/transformers/"
 
 if [[ "${WITH_LIBERO}" == "1" ]]; then
-  echo "[可选] 正在安装 LIBERO 仿真评测依赖..."
-  uv pip install -r "${WORK_DIR}/openpi/examples/libero/requirements.txt" || true
-  uv pip install -e "${WORK_DIR}/openpi/third_party/libero" --no-deps || true
+  echo "[可选] 正在独立虚拟环境 /content/libero_venv (Python 3.8) 中安装 LIBERO 仿真依赖（与训练环境完全隔离）..."
+  apt-get update -qq && apt-get install -y -qq \
+    libosmesa6-dev libegl1 libglew-dev libglfw3-dev libgles2-mesa-dev >/dev/null 2>&1 || true
+  mkdir -p /usr/share/glvnd/egl_vendor.d
+  echo '{"file_format_version" : "1.0.0", "ICD" : { "library_path" : "libEGL_nvidia.so.0" }}' \
+    > /usr/share/glvnd/egl_vendor.d/10_nvidia.json
+
+  LIBERO_VENV="/content/libero_venv"
+  if [[ ! -d "${LIBERO_VENV}" ]]; then
+    uv venv "${LIBERO_VENV}" --python 3.8
+  fi
+  VIRTUAL_ENV="${LIBERO_VENV}" uv pip install --python "${LIBERO_VENV}/bin/python" \
+    -r "${WORK_DIR}/openpi/examples/libero/requirements.txt" \
+    -r "${WORK_DIR}/openpi/third_party/libero/requirements.txt" \
+    --extra-index-url https://download.pytorch.org/whl/cu113 --index-strategy=unsafe-best-match
+  VIRTUAL_ENV="${LIBERO_VENV}" uv pip install --python "${LIBERO_VENV}/bin/python" \
+    -e "${WORK_DIR}/openpi/packages/openpi-client"
+  VIRTUAL_ENV="${LIBERO_VENV}" uv pip install --python "${LIBERO_VENV}/bin/python" \
+    -e "${WORK_DIR}/openpi/third_party/libero" --no-deps
+
+  # 预写 LIBERO 配置文件，防止首次 import 触发交互式 input() 卡死
+  mkdir -p /tmp/libero
+  cat <<LIBERO_EOF > /tmp/libero/config.yaml
+benchmark_root: ${WORK_DIR}/openpi/third_party/libero/libero/libero
+bddl_files: ${WORK_DIR}/openpi/third_party/libero/libero/libero/bddl_files
+init_states: ${WORK_DIR}/openpi/third_party/libero/libero/libero/init_files
+datasets: ${WORK_DIR}/openpi/third_party/libero/libero/datasets
+assets: ${WORK_DIR}/openpi/third_party/libero/libero/libero/assets
+LIBERO_EOF
+  echo "[OK] LIBERO 独立环境就绪：${LIBERO_VENV}"
 fi
 
 if [[ "${WITH_ALOHA_SIM}" == "1" ]]; then
-  echo "[可选] 正在安装 ALOHA-Sim (gym-aloha + MuJoCo) 仿真依赖..."
-  uv pip install "mujoco>=3.1.0" "dm-control" "gymnasium==0.29.1" "gym-aloha" || true
+  echo "[可选] 正在独立虚拟环境 /content/aloha_venv (Python 3.11) 中安装 ALOHA-Sim 仿真依赖..."
+  ALOHA_VENV="/content/aloha_venv"
+  if [[ ! -d "${ALOHA_VENV}" ]]; then
+    uv venv "${ALOHA_VENV}" --python 3.11
+  fi
+  VIRTUAL_ENV="${ALOHA_VENV}" uv pip install --python "${ALOHA_VENV}/bin/python" \
+    "numpy<2.0.0" "mujoco>=3.1.0" "dm-control" "gymnasium==0.29.1" "gym-aloha" \
+    "imageio" "imageio-ffmpeg" "tqdm"
+  VIRTUAL_ENV="${ALOHA_VENV}" uv pip install --python "${ALOHA_VENV}/bin/python" \
+    -e "${WORK_DIR}/openpi/packages/openpi-client"
+  echo "[OK] ALOHA-Sim 独立环境就绪：${ALOHA_VENV}"
 fi
 
 python -c "import jax, torch; print('JAX:', jax.default_backend(), jax.devices()); print('Torch CUDA:', torch.cuda.is_available(), torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'none')"
