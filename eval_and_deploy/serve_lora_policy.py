@@ -167,7 +167,34 @@ def parse_args():
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--record", action="store_true", help="将推理输入输出记录到本地用于排查")
     parser.add_argument("--record-dir", default="policy_records")
+    parser.add_argument("--no-warmup", action="store_true", help="跳过启动前 JIT 预热（默认开启预热，防止首帧编译触发 WebSocket 1011 超时）")
     return parser.parse_args()
+
+
+def _warmup_policy_jit(policy: _policy.Policy, embodiment: str | None) -> None:
+    """在开启 WebSocket 监听前完成 1 次前向推理以触发 XLA JIT / torch.compile 编译，避免客户端心跳超时。"""
+    import time
+    import numpy as np
+    from openpi.policies import libero_policy
+
+    if embodiment is None or embodiment == "libero_franka":
+        sample = libero_policy.make_libero_example()
+    else:
+        from custom_embodiment.robot_spec import load_embodiment_spec
+
+        spec = load_embodiment_spec(embodiment)
+        sample = {
+            "state": np.zeros((spec.state_dim,), dtype=np.float32),
+            "images": {
+                slot: np.zeros((224, 224, 3), dtype=np.uint8)
+                for slot in spec.camera_map
+            },
+            "prompt": spec.default_prompt or "warmup",
+        }
+    t0 = time.perf_counter()
+    logging.info("开始执行启动前推理预热 (embodiment=%s)...", embodiment or "libero_franka")
+    policy.infer(sample)
+    logging.info("启动前推理预热完成，耗时 %.2fs（首帧已编译完毕，准备监听端口）", time.perf_counter() - t0)
 
 
 def main():
@@ -188,6 +215,9 @@ def main():
         pytorch_device=args.pytorch_device,
         pytorch_compile_mode=args.pytorch_compile_mode,
     )
+
+    if not args.no_warmup:
+        _warmup_policy_jit(policy, args.embodiment)
 
     if args.record:
         policy = _policy.PolicyRecorder(policy, args.record_dir)

@@ -97,25 +97,29 @@ run_with_gpu_monitor() {
 cd "${PROJECT_DIR}"
 
 # ==============================================================================
-# Stage 1: 14-DoF ALOHA 正式长训（与已有 100 步短训形成鲜明对比）
+# Stage 1: 14-DoF ALOHA 正式长训（支持 SKIP_TRAIN=1 跳过直接进双仿真）
 # ==============================================================================
 LONG_EXP="colab_aloha_both_long_bs${ALOHA_BS}_s${ALOHA_LONG_STEPS}_fv"
-echo "[1/3] 启动 14-DoF ALOHA 正式长训: ${LONG_EXP} (bs=${ALOHA_BS}, steps=${ALOHA_LONG_STEPS})"
-run_with_gpu_monitor "aloha_long_train" \
-  python run_train.py \
-    --exp-name "${LONG_EXP}" \
-    --embodiment aloha_bimanual \
-    --action-horizon 10 \
-    --lora-mode both \
-    --freeze-vision \
-    --batch-size "${ALOHA_BS}" \
-    --num-train-steps "${ALOHA_LONG_STEPS}" \
-    --peak-lr 1e-4 \
-    --log-interval 50 \
-    --save-interval 500 \
-    --overwrite \
-    --assets-dir "${ASSETS_DIR}" \
-    --checkpoint-dir "${CKPT_DIR}"
+if [[ "${SKIP_TRAIN:-0}" == "1" ]]; then
+  echo "[1/3] SKIP_TRAIN=1，跳过长训直接复用已有 checkpoint: ${LONG_EXP}"
+else
+  echo "[1/3] 启动 14-DoF ALOHA 正式长训: ${LONG_EXP} (bs=${ALOHA_BS}, steps=${ALOHA_LONG_STEPS})"
+  run_with_gpu_monitor "aloha_long_train" \
+    python run_train.py \
+      --exp-name "${LONG_EXP}" \
+      --embodiment aloha_bimanual \
+      --action-horizon 10 \
+      --lora-mode both \
+      --freeze-vision \
+      --batch-size "${ALOHA_BS}" \
+      --num-train-steps "${ALOHA_LONG_STEPS}" \
+      --peak-lr 1e-4 \
+      --log-interval 50 \
+      --save-interval 500 \
+      --overwrite \
+      --assets-dir "${ASSETS_DIR}" \
+      --checkpoint-dir "${CKPT_DIR}"
+fi
 
 LONG_STEP_DIR="$(ls -d "${CKPT_DIR}/pi05_aloha_bimanual/${LONG_EXP}/"[0-9]* 2>/dev/null | sort -V | tail -n 1)"
 SHORT_STEP_DIR="${CKPT_DIR}/pi05_aloha_bimanual/colab_aloha_bimanual_both_bs4_s100_fv/99"
