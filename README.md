@@ -1,160 +1,56 @@
-# π0.5 (OpenPI) LoRA 高效微调、推理优化与跨本体适配平台
+# π0.5 (OpenPI) LoRA 高效微调、跨本体适配、推理加速与双仿真闭环
 
-围绕 Physical Intelligence 的 [openpi](https://github.com/Physical-Intelligence/openpi) 构建的一套**零侵入官方源码**的 π0.5（VLA）微调、消融实验、部署加速与跨本体迁移工程，目标是在单卡消费级/云端 GPU（RTX 4090 / L4 / A100）上完成从训练到仿真闭环评测的完整研究闭环。
+围绕 Physical Intelligence 开源的 3.4B 视觉-语言-动作大模型 [openpi](https://github.com/Physical-Intelligence/openpi)（π0.5）构建的一套**零侵入官方源码**的端到端研究与部署工程。全部训练、权重无损合并、多后端测速与 **290 局真实 MuJoCo EGL 无头闭环仿真** 均在单卡 **NVIDIA L4 (23 GB)** 上实测跑通。
 
-## 核心工作（三大方向）
-
-### 方向 A：VLA 模块化 LoRA 消融框架
-- 针对 OpenPI 官方 `Pi0Config.get_freeze_filter()` 在单分支 LoRA 下会误放开另一分支主干（如仅给 Action Expert 加 LoRA 时未冻结 2B VLM）的问题，在 [train_config.py](train_config.py) 中实现了精确的模块化冻结掩码与适配中短程 LoRA 的 Cosine 学习率调度器。
-- 支持 4 组严格对照消融模式（均支持 `--freeze-vision` 额外控制 SigLIP 视觉编码器冻结）：
-
-| 消融模式 (`freeze_vision=True`) | VLM 变体 | Action Expert 变体 | 总参数 | 可训练参数 | 可训练占比 |
-| --- | --- | --- | ---: | ---: | ---: |
-| `both` | `gemma_2b_lora` | `gemma_300m_lora` | 3.40B | 52.15M | 1.53% |
-| `action_expert_only` | `gemma_2b` | `gemma_300m_lora` | 3.38B | 24.28M | 0.72% |
-| `vlm_only` | `gemma_2b_lora` | `gemma_300m` | 3.38B | 30.03M | 0.89% |
-| `full_action_expert` | `gemma_2b` | `gemma_300m` | 3.35B | 430.10M | 12.83% |
-
-- 提供零显存消耗的参数树检查工具 [inspect_params.py](inspect_params.py)（基于 `jax.eval_shape`）与 `--dry-run` 模式。
-
-### 方向 B：LIBERO 闭环评测、推理控制频率优化与 LoRA 无损合并导出 PyTorch
-- **LoRA 无损合并与 PyTorch 导出**（[eval_and_deploy/merge_lora_to_pytorch.py](eval_and_deploy/merge_lora_to_pytorch.py)）：
-  - 解决官方 `convert_jax_model_to_pytorch.py` 不支持 LoRA checkpoint 且依赖路径名包含 `"pi05"` 的问题；
-  - 严格对齐 `openpi/models/lora.py` 的 Einsum（含 `attn_vec_einsum` 的跨头求和合并公式）与 FeedForward 数学定义，将 LoRA 增量无损融回 Dense 权重（CPU 单元测试数值误差 `< 1e-5`），实现**零推理开销部署**，并直接导出 PyTorch `model.safetensors`。
-- **闭环评测与控制频率分析**（[eval_and_deploy/serve_lora_policy.py](eval_and_deploy/serve_lora_policy.py)、[eval_and_deploy/eval_libero.py](eval_and_deploy/eval_libero.py)、[eval_and_deploy/benchmark_inference.py](eval_and_deploy/benchmark_inference.py)）：
-  - 支持灵活扫描 Flow Matching 去噪步数（`--num-steps 10/5/3/1`）与重规划周期（`--replan-steps 10/5/2`）；
-  - 自动统计逐任务成功率、端到端与模型侧延迟（Mean / P50 / P95）、等效控制频率（Hz）、失败案例清单及按策略保存的评测视频，自动输出 `eval_summary.json` 与 `eval_report.md`。
-
-### 方向 D：跨机器人本体与自定义 LeRobot 数据集适配
-- 声明式本体规范 [custom_embodiment/robot_spec.py](custom_embodiment/robot_spec.py) 与通用变换管线 [custom_embodiment/transforms.py](custom_embodiment/transforms.py)：
-  - 内置 `libero_franka`（7-DoF）、`aloha_bimanual` / `aloha_bimanual_3cam`（14-DoF 双臂）、`so100_single_arm`（6-DoF 低成本单臂）预设，同时支持外部 JSON 配置文件（见 [custom_embodiment/configs/so100_example.json](custom_embodiment/configs/so100_example.json)）；
-  - 自动处理 CHW/HWC 图像解析、缺失相机零填充与 `image_mask=False`、32-dim 动作空间自动填充/裁剪，以及基于 `delta_action_mask` 的训练-推理可逆 Delta/Absolute 转换。
-- 提供原始 `.npz` 轨迹质检与转标准 LeRobot 数据集工具 [custom_embodiment/convert_episodes_to_lerobot.py](custom_embodiment/convert_episodes_to_lerobot.py)。
+- 深度实验报告与面试复盘：[docs/experiment_report.md](docs/experiment_report.md)
+- 零基础全链路图文详解（含原理解析与口播稿）：[docs/beginner_deep_dive_guide.md](docs/beginner_deep_dive_guide.md)
 
 ---
 
-## 目录结构
+## 核心实测亮点一览（单卡 NVIDIA L4 23GB）
 
-```text
-.
-├── train_config.py                     # 方向 A/D 统一训练配置、精确冻结过滤与 LR 调度
-├── run_train.py                        # 训练入口（支持消融模式、跨本体与 --dry-run）
-├── inspect_params.py                   # 零显存分模块参数统计工具
-├── compute_norm_stats.py               # 归一化统计量计算（支持多本体）
-├── data_preview.py                     # 数据维度与 NaN/Inf 校验预览
-├── eval_and_deploy/
-│   ├── serve_lora_policy.py            # 统一策略服务（JAX LoRA / Dense / PyTorch / 去噪步数）
-│   ├── eval_libero.py                  # LIBERO 闭环评测与延迟/Hz/失败案例汇总
-│   ├── merge_lora_to_pytorch.py        # LoRA 数学无损合并与 PyTorch safetensors 导出
-│   └── benchmark_inference.py          # 去噪步数 & JAX/PyTorch(eager/compile) 延迟基准
-├── custom_embodiment/
-│   ├── robot_spec.py                   # 声明式本体规范与内置跨本体预设
-│   ├── transforms.py                   # 通用跨本体 Inputs/Outputs 与 DataConfigFactory
-│   ├── convert_episodes_to_lerobot.py  # 原始 NPZ 轨迹质检与 LeRobot 转换工具
-│   └── configs/so100_example.json      # 自定义 6-DoF 机械臂 JSON 配置示例
-├── scripts/
-│   ├── run_ablation_suite.sh           # 一键串行跑完方向 A 模块消融套件
-│   └── run_eval_sweep.sh               # 一键扫描去噪步数与重规划步数的 LIBERO 评测
-└── tests/
-    ├── test_lora_ablation.py           # 方向 A 参数冻结与超参单元测试
-    ├── test_lora_merge_and_eval.py     # 方向 B LoRA 合并数学等价性与评测统计单测
-    └── test_custom_embodiment.py       # 方向 D 跨本体往返变换与质检单测
-```
+| 维度 | 核心成果（100% 真实 L4 实测） |
+| --- | --- |
+| **单卡 LoRA 消融与 5,000 步长训** | 修复官方单分支 LoRA 误放开 2B VLM 的冻结缺陷并冻结 SigLIP，可训练参数压至 **0.72%–1.53%**；20.5 GB 显存零 OOM 完成 5,000 步续训，**Loss 降幅 90.0%**（`0.2162 → 0.0217`），GPU 平均利用率 **97.5%**；仅训 Action Expert LoRA（0.72%）提速 **31.4%** |
+| **LoRA 数学无损合并与内存瘦身** | 推导修正 `attn_vec_einsum` 跨头求和合并公式（CPU 数值误差 `< 1e-5`），采用 `bfloat16` 流式融合将转换峰值主机 RAM 从 **53.6 GB (OOM) 降至 21.8 GB（-59.3%）**；修复 `assign=True` 权重共享后 `model.safetensors` 瘦身至 **6.8 GB（-1.0 GB）** |
+| **4 后端 × 4 去噪步数推理加速** | 无损合并使 JAX 零损耗提速 **8.9%**；结合 **`torch.compile (reduce-overhead)`** 将 10 步去噪从 PyTorch Eager **480.0 ms (10.4 Hz)** 压至 **172.4 ms (29.0 Hz，提速 2.78×)**、反超未合并 JAX LoRA **29.3%**，单步去噪提速 **5.2×**（`32.7 → 6.3 ms`），5 步达 **35.6 Hz** 且单模型显存仅 **7.33 GB** |
+| **双 MuJoCo 闭环仿真（290 局）** | 三虚拟环境隔离 + 启动前 JAX JIT Warmup（根治 WebSocket `1011` 超时）：**LIBERO-Spatial 200 局**验证 Zero-shot `0.0%` → 微调 **`100.0% (50/50)`**，3 步去噪达 **`30.29 Hz`** 仍保持 `100.0%` 零衰减；**ALOHA-Sim 90 局**验证 `100→5,000` 步单调成长（`0.000→0.267`）与 `replan_steps=2/5/10` 倒 U 型权衡 |
 
 ---
 
-## 本地离线验证（无需 GPU / 无需下载模型）
+## 实验结果可视化
 
-```bash
-python tests/test_lora_ablation.py
-python tests/test_lora_merge_and_eval.py
-python tests/test_custom_embodiment.py
+### 1. 方向 A & D：VLA 模块化 LoRA 消融与 14-DoF ALOHA 5,000 步长训
+![三组VLA模块化LoRA消融与5000步长训收敛曲线](docs/figures/fig1_ablation_and_5k_loss.png)
 
-# 查看 4 种消融模式的参数量对比表
-python inspect_params.py --freeze-vision
+| 消融模式 (`freeze_vision=True`) | VLM 变体 | Action Expert 变体 | 总参数 | 可训练参数（占比） | 100 步耗时 | 最低 Loss | 相对 `both` 提速 |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `both` | `gemma_2b_lora` | `gemma_300m_lora` | 3.40B | 52.15M (**1.53%**) | 04:56 | **0.0377** (-82.6%) | 1.00× |
+| `action_expert_only` | `gemma_2b` | `gemma_300m_lora` | 3.38B | 24.28M (**0.72%**) | **03:23** | 0.0419 (-80.7%) | **+31.4%** |
+| `vlm_only` | `gemma_2b_lora` | `gemma_300m` | 3.38B | 30.03M (**0.89%**) | 03:36 | 0.0397 (-81.7%) | **+27.0%** |
+| `full_action_expert` | `gemma_2b` | `gemma_300m` | 3.35B | 430.10M (12.83%) | - | - | 对照基线 |
 
-# 训练配置 dry-run 检查
-python run_train.py --lora-mode action_expert_only --freeze-vision --batch-size 16 --num-train-steps 10000 --dry-run
-```
+### 2. 硬件遥测与系统级内存瘦身
+![NVIDIA L4 GPU利用率演进与方向B内存瘦身对比](docs/figures/fig2_gpu_telemetry.png)
 
----
+### 3. 方向 B：4 后端 × 4 去噪步数延迟基准与瓶颈拆解（16 组实测）
+![4后端x4去噪步数控制频率对比与10步前向性能瓶颈拆解](docs/figures/fig3_inference_latency_and_breakdown.png)
 
-## GPU 服务器（Vast.ai / RunPod / 4090 / A100）实验流
-
-### 1. 方向 A：LIBERO 模块化 LoRA 消融
-```bash
-# 1) 首次计算 LIBERO 归一化统计量
-python compute_norm_stats.py
-
-# 2) 50 步冒烟测试
-XLA_PYTHON_CLIENT_MEM_FRACTION=0.9 python run_train.py \
-  --exp-name smoke_both --lora-mode both --freeze-vision --batch-size 8 --num-train-steps 50
-
-# 3) 正式一键跑完三组核心消融（both / action_expert_only / vlm_only）
-BATCH_SIZE=16 STEPS=10000 WANDB=1 bash scripts/run_ablation_suite.sh
-```
-
-### 2. 方向 B：LIBERO 闭环评测 + LoRA 合并导出 PyTorch + 延迟对比
-```bash
-# 1) 先测官方 pi05_base zero-shot baseline
-PRETRAINED=pi05_base TASK_SUITE=libero_spatial NUM_TRIALS=20 DENOISE_STEPS_LIST="10" REPLAN_STEPS_LIST="5" \
-  bash scripts/run_eval_sweep.sh
-
-# 2) 评测微调 checkpoint，并扫描去噪步数（10 / 5 / 3）与重规划周期（5 / 10）
-CKPT_DIR=checkpoints/pi05_libero/ablation_both_bs16_s10000_fv/10000 LORA_MODE=both \
-  TASK_SUITE=libero_spatial NUM_TRIALS=20 bash scripts/run_eval_sweep.sh
-
-# 3) 将 LoRA checkpoint 数学无损合并并导出 Dense JAX 与 PyTorch safetensors
-python eval_and_deploy/merge_lora_to_pytorch.py \
-  --checkpoint-dir checkpoints/pi05_libero/ablation_both_bs16_s10000_fv/10000 \
-  --lora-mode both \
-  --output-jax-merged exports/ablation_both_jax_merged \
-  --output-pytorch exports/ablation_both_pytorch
-
-# 4) 对比 JAX JIT / PyTorch Eager / torch.compile 在不同去噪步数下的延迟与控制频率
-python eval_and_deploy/benchmark_inference.py --checkpoint-dir exports/ablation_both_jax_merged --merged-dense --label jax_merged
-python eval_and_deploy/benchmark_inference.py --checkpoint-dir exports/ablation_both_pytorch --pytorch-compile-mode none --label pt_eager
-python eval_and_deploy/benchmark_inference.py --checkpoint-dir exports/ablation_both_pytorch --pytorch-compile-mode max-autotune --label pt_compile
-```
-
-### 3. 方向 D：跨本体（14-DoF ALOHA / 6-DoF SO-100 / 自定义数据集）适配
-```bash
-# 直接切换至 14-DoF 双臂 ALOHA 公开数据集跑通统计 + 预览 + LoRA 微调
-python compute_norm_stats.py --embodiment aloha_bimanual
-python data_preview.py --embodiment aloha_bimanual
-XLA_PYTHON_CLIENT_MEM_FRACTION=0.9 python run_train.py \
-  --exp-name aloha_lora_both --embodiment aloha_bimanual --lora-mode both --freeze-vision \
-  --batch-size 16 --num-train-steps 5000
-
-# 或使用外部 JSON 自定义本体配置 + 转换本地 NPZ 轨迹
-python custom_embodiment/convert_episodes_to_lerobot.py \
-  --embodiment custom_embodiment/configs/so100_example.json \
-  --input-dir /tmp/demo_npz --generate-synthetic-demo --overwrite
-```
-
----
-
-## 实验结果汇总（NVIDIA L4 23GB 实测，详尽分析见 [docs/experiment_report.md](docs/experiment_report.md)）
-
-### A. VLA 模块化 LoRA 消融（14-DoF `aloha_bimanual`, `bs=4`, `100 steps`, `freeze_vision=True`）
-| 实验组 | 可训练参数 | 峰值显存 (MiB) | 100 步耗时 | 初始 → 最低 Loss | 相对 `both` 提速 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| `both` | 52.15M (1.53%) | 20,560 / 23,034 | 04:56 | 0.2162 → **0.0377** (-82.6%) | 1.00× |
-| `action_expert_only` | 24.28M (0.72%) | 20,542 / 23,034 | **03:23** | 0.2171 → 0.0419 (-80.7%) | **+31.4%** |
-| `vlm_only` | 30.03M (0.89%) | 20,540 / 23,034 | 03:36 | 0.2164 → 0.0397 (-81.7%) | **+27.0%** |
-
-### B. 推理加速与控制频率 Trade-off（NVIDIA L4, `replan_steps=5`, `bfloat16`）
-| 后端 | 去噪步数 | Mean E2E (ms) | P95 (ms) | 模型前向 (ms) | 等效控制频率 (Hz) | 相对 Eager-10 加速 |
+| 后端 | 去噪步数 | Mean E2E (ms) | P95 (ms) | 模型前向 (ms) | 等效控制频率 (`replan=5`) | 相对 Eager-10 加速 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| PyTorch Eager (Merged) | 10 | 480.00 | 486.92 | 474.40 | 10.42 | 1.00× |
-| JAX LoRA (未合并) | 10 | 222.89 | 231.17 | 206.50 | 22.43 | 2.15× |
-| JAX Merged Dense | 10 | 204.63 | 204.99 | 189.77 | 24.43 | 2.35× |
-| **PyTorch `torch.compile` (Merged)** | **10** | **172.41** | **174.68** | **166.22** | **29.00** | **2.78×** |
-| **PyTorch `torch.compile` (Merged)** | **5** | **140.45** | **143.77** | **134.37** | **35.60** | **3.42×** |
-| **PyTorch `torch.compile` (Merged)** | **3** | **127.02** | **129.17** | **121.23** | **39.36** | **3.78×** |
-| **PyTorch `torch.compile` (Merged)** | **1** | **115.34** | **118.74** | **109.36** | **43.35** | **4.16×** |
+| PyTorch Eager (Merged) | 10 | 480.00 | 486.92 | 474.40 | 10.42 Hz | 1.00× |
+| JAX LoRA (未合并) | 10 | 222.89 | 231.17 | 206.50 | 22.43 Hz | 2.15× |
+| JAX Merged Dense | 10 | 204.63 | 204.99 | 189.77 | 24.43 Hz | 2.35× |
+| **PyTorch `torch.compile` (Merged)** | **10** | **172.41** | **174.68** | **166.22** | **29.00 Hz** | **2.78×** |
+| **PyTorch `torch.compile` (Merged)** | **5** | **140.45** | **143.77** | **134.37** | **35.60 Hz** | **3.42×** |
+| **PyTorch `torch.compile` (Merged)** | **3** | **127.02** | **129.17** | **121.23** | **39.36 Hz** | **3.78×** |
+| **PyTorch `torch.compile` (Merged)** | **1** | **115.34** | **118.74** | **109.36** | **43.35 Hz** | **4.16×** |
 
-### C. 双 MuJoCo 无头闭环仿真评测（290 局真实物理仿真，NVIDIA L4）
+### 4. 双 MuJoCo 无头闭环仿真评测（290 局真实物理仿真）
+![LIBERO-Spatial 200局闭环成功率与10子任务完成步数对比](docs/figures/fig4_libero_closed_loop.png)
+
+![ALOHA-Sim双臂插孔训练步数成长曲线与replan_steps倒U型消融](docs/figures/fig5_aloha_scaling_and_replan.png)
+
 | 仿真套件 & 配置 | 去噪步数 / Replan | 评测局数 | 闭环表现（成功率 / 最高阶段奖励） | 端到端 Mean 延迟 (ms) | 等效控制频率 (Hz) |
 | --- | ---: | ---: | --- | ---: | ---: |
 | LIBERO-Spatial `pi05_base` (Zero-shot) | 10 / 5 | 50 | 0.00% (0/50) | 209.82 | 23.83 |
@@ -162,8 +58,81 @@ python custom_embodiment/convert_episodes_to_lerobot.py \
 | LIBERO-Spatial `pi05_libero` | 5 / 5 | 50 | **96.00% (48/50)** | 177.52 | 28.17 |
 | **LIBERO-Spatial `pi05_libero`** | **3 / 5** | **50** | **100.00% (50/50)** | **165.08** | **30.29** |
 | ALOHA-Sim `step 100` (Loss 0.0377) | 5 / 5 | 15 | `mean_max_reward = 0.000` (0 交互) | 194.16 | 25.75 |
-| ALOHA-Sim `step 1,200` (Loss 0.0255) | 5 / 5 | 15 | `mean_max_reward = 0.067` (最高 1.0) | 196.23 | 25.48 |
+| ALOHA-Sim `step 1,200` (Loss 0.0255) | 5 / 5 | 15 | `mean_max_reward = 0.067` (最高 1.0 触碰) | 196.23 | 25.48 |
 | ALOHA-Sim `step 3,000` (Loss 0.0248) | 5 / 5 | 15 | `mean_max_reward = 0.133` (最高 2.0 抓起) | 193.28 | 25.87 |
 | **ALOHA-Sim `step 4,999` (Loss 0.0226)** | **5 / 5** | **15** | **`mean_max_reward = 0.267`** (3 局交互，最高 2.0) | **193.88** | **25.79** |
 | ALOHA-Sim `step 4,999` (`replan=2`) | 5 / 2 | 15 | `mean_max_reward = 0.133` (最高 2.0) | 195.86 | 10.21 |
 | ALOHA-Sim `step 4,999` (`replan=10`) | 5 / 10 | 15 | `mean_max_reward = 0.000` (开环过长跑偏) | 195.77 | 51.08 |
+
+---
+
+## 目录结构
+
+```text
+.
+├── train_config.py                        # 精确模块化冻结过滤器、Cosine LR 调度与跨本体配置
+├── run_train.py                           # 训练入口（支持消融模式、跨本体、断点续训与 --dry-run）
+├── inspect_params.py                      # 基于 jax.eval_shape 的零显存分模块参数统计工具
+├── compute_norm_stats.py                  # 支持多进程与 --max-frames 的归一化统计脚本
+├── data_preview.py                        # 数据维度与 NaN/Inf 校验预览
+├── eval_and_deploy/
+│   ├── merge_lora_to_pytorch.py           # bfloat16 流式 LoRA 无损合并与 PyTorch safetensors 导出
+│   ├── serve_lora_policy.py               # 带启动前 JIT 预热的 WebSocket 统一策略服务
+│   ├── eval_libero.py                     # LIBERO 闭环评测与延迟/Hz/失败视频报告
+│   ├── eval_aloha_sim.py                  # ALOHA-Sim 双臂闭环评测与阶段奖励统计
+│   └── benchmark_inference.py             # 多后端 × 去噪步数延迟与显存基准脚本
+├── custom_embodiment/
+│   ├── robot_spec.py                      # 声明式本体规范（7-DoF LIBERO / 14-DoF ALOHA / 6-DoF SO-100）
+│   ├── transforms.py                      # 通用跨本体 Inputs/Outputs 与可逆 Delta/Absolute 管线
+│   ├── convert_episodes_to_lerobot.py     # 原始 NPZ 轨迹质检与标准 LeRobot 转换工具
+│   └── configs/so100_example.json         # 自定义 6-DoF 机械臂 JSON 配置示例
+├── scripts/
+│   ├── setup_colab.sh                     # 三虚拟环境隔离（pi05 + libero py3.8 + aloha）一键装机脚本
+│   ├── run_ablation_suite.sh              # 方向 A 模块消融一键脚本
+│   ├── run_eval_sweep.sh                  # LIBERO 去噪/重规划扫参一键脚本
+│   ├── run_colab_experiments.sh           # 全自动 A/B/D 实验编排与 nvidia-smi 监控脚本
+│   ├── run_colab_sim_and_longtrain.sh     # 长训 + ALOHA/LIBERO 双仿真闭环一键编排脚本
+│   ├── plot_experiment_charts.py          # 5 张实测数据高清中文可视化图表绘制脚本
+│   └── mp4_to_gif.py                      # 仿真录屏 MP4 转轻量化 README 展示 GIF 工具
+├── docs/
+│   ├── experiment_report.md               # 完整实验报告、13 个排错复盘与面试问答
+│   ├── beginner_deep_dive_guide.md        # 零基础全链路保姆级图文详解手册
+│   └── figures/                           # 5 张高清实测可视化图表
+└── tests/
+    ├── test_lora_ablation.py              # 方向 A 参数冻结与超参单元测试
+    ├── test_lora_merge_and_eval.py        # 方向 B LoRA 合并数学等价性与评测统计单测
+    └── test_custom_embodiment.py          # 方向 D 跨本体往返变换与质检单测
+```
+
+---
+
+## 快速复现指南
+
+### 1. 本地离线验证（无需 GPU / 无需下载模型）
+```bash
+python tests/test_lora_ablation.py
+python tests/test_lora_merge_and_eval.py
+python tests/test_custom_embodiment.py
+
+# 查看 4 种消融模式的可训练参数对比表
+python inspect_params.py --freeze-vision
+
+# 训练配置与冻结掩码 dry-run 检查
+python run_train.py --lora-mode action_expert_only --freeze-vision --batch-size 16 --num-train-steps 10000 --dry-run
+```
+
+### 2. Google Colab / 云端 GPU 一键装机与运行
+```bash
+# 搭建三套隔离环境（pi05 训练/服务 Py3.11 + LIBERO Py3.8 + ALOHA-Sim Py3.11 + EGL 无头渲染）
+WITH_LIBERO=1 WITH_ALOHA_SIM=1 bash scripts/setup_colab.sh
+source /content/pi05_venv/bin/activate
+
+# 1) 方向 A/D 消融 + 方向 B 低内存合并与 4 后端推理基准
+bash scripts/run_colab_experiments.sh
+
+# 2) 长训 + ALOHA-Sim & LIBERO-Spatial 双仿真闭环评测
+bash scripts/run_colab_sim_and_longtrain.sh
+
+# 3) 可选：将评测录屏 MP4 转为 README 展示 GIF
+python scripts/mp4_to_gif.py --input path/to/rollout_success.mp4 --output docs/figures/demo.gif
+```
