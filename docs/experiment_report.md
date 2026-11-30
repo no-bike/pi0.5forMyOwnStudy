@@ -1,7 +1,7 @@
 # π0.5 (OpenPI) LoRA 高效微调、部署加速与跨本体适配实验报告及面试手册
 
-> **实验日期**：2026-11-29  
-> **GitHub 仓库分支**：`no-bike/pi0.5forMyOwnStudy`（`main` 分支保留基础架构，`colab` 分支含全部 Colab 实战优化与实验脚本）  
+> **实验日期**：2026-11-29 ~ 2026-11-30  
+> **GitHub 仓库分支**：`no-bike/pi0.5forMyOwnStudy`（`main` 分支保留基础架构，`colab` 分支含全部 Colab 实战优化、三环境隔离脚本与完整实验报告）  
 > **实测硬件**：Google Colab Pro — **NVIDIA L4 (23,034 MiB VRAM)** + **52.9 GB 主机 RAM** + **235 GB SSD**（前置数据准备使用 T4 高 RAM，0 额外租卡成本）
 
 ---
@@ -75,18 +75,30 @@ flowchart LR
 > 2. **性能 vs 速度权衡**：`both` 取得最低收敛 loss（`0.0377`），但仅训练 **0.72% 参数（24.28M）** 的 `action_expert_only` 就保留了绝大部分收敛能力（`0.0419`），且在 L4 上总训练时间缩短 **31.4%**（`03:23` vs `04:56`）。
 > 3. **为什么 `vlm_only`（`0.0397`）略优于 `action_expert_only`（`0.0419`）？**：因为 `aloha_sim_insertion_human` 与预训练分布存在明显视觉域差异（纯仿真单顶视镜头），更新 VLM LoRA 能直接调整 Prefix 视觉-语言 KV 表征，而 Action Expert 通过 Cross-Attention 依赖 Prefix KV Cache，因此当新任务视觉域偏移大时，VLM 侧适配（或 `both` 联合适配）收益更显著；若视觉域相近、仅需适配新动力学控制频率，则 `action_expert_only` 性价比最高。
 
+### 2.4 14-DoF ALOHA 正式长训（1,200 步）收敛轨迹与稳态 GPU 遥测
+为验证长程训练下的稳定性与闭环进步趋势，在单卡 NVIDIA L4 上对 `aloha_bimanual` (`both`, `bs=4`, `freeze_vision=True`) 运行了 **1,200 步长训**（`1.5–1.6 s/step`，全程 435 个 `nvidia-smi` 5 秒采样点）：
+
+| Step | 50 | 100 | 200 | 300 | 500 | 600 | 750 | 900 | 1000 | 1150 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Loss** | 0.1305 | 0.0534 | 0.0432 | 0.0364 | 0.0348 | 0.0304 | 0.0288 | 0.0284 | 0.0304 | **0.0255** |
+| **GradNorm** | 0.5745 | 0.3660 | 0.3583 | 0.3096 | 0.2510 | 0.2478 | 0.2328 | 0.2337 | 0.2344 | **0.2190** |
+
+- **收敛结论**：Loss 从初始 `0.2162` 一路平滑降至 **`0.0255`（总降幅 -88.2%）**，`param_norm` 稳定在 `1803.77 -> 1803.84` 无梯度爆炸；
+- **长训 GPU 效率跃升**：随着 1,200 步摊薄了首次 60–90 秒 XLA 编译开销，L4 的全程平均 GPU 计算利用率从短训的 `41.3%` 大幅提升至 **`88.21%`（峰值 100%）**，显存峰值 **`20,560 MiB / 23,034 MiB`**（平均 `20,462 MiB`），平均功耗 **`74.02 W`**（TDP 72W 满载），最高温度 **`78°C`**。
+
 ---
 
-## 3. 运行时 GPU 硬件遥测分析（`nvidia-smi` 2 秒粒度全采样）
+## 3. 运行时 GPU 硬件遥测分析（`nvidia-smi` 实时全采样）
 
-我们在每次实验后台挂载 `nvidia-smi` 每 2 秒记录显存、计算利用率、功耗与温度（原始 CSV 保存在 Drive `experiment_logs/gpu_*.csv`）：
+我们在每次实验后台挂载 `nvidia-smi` 实时记录显存、计算利用率、功耗与温度（原始 CSV 保存在 Drive `experiment_logs/gpu_*.csv`）：
 
-| 运行阶段 | 采样点数 | 峰值显存 / 总显存 | 平均显存 | 平均 / 峰值 GPU 利用率 | 峰值功耗 (TDP 72W) | 最高温度 |
+| 运行阶段 | 采样点数 | 峰值显存 / 总显存 | 平均显存 | 平均 / 峰值 GPU 利用率 | 峰值/均功耗 (TDP 72W) | 最高温度 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `dirA_both` | 194 | **20,560 / 23,034 MiB** (89.3%) | 19,908 MiB | 41.3% / **100%** | 76.0 W | 81°C |
-| `dirA_action_expert_only` | 152 | **20,542 / 23,034 MiB** (89.2%) | 19,723 MiB | 44.2% / **100%** | 74.7 W | 82°C |
-| `dirA_vlm_only` | 150 | **20,540 / 23,034 MiB** (89.2%) | 19,576 MiB | 51.3% / **100%** | 74.6 W | 81°C |
-| `dirB_merge`（纯 CPU 阶段） | 45 | 200 / 23,034 MiB (0.9%) | 133 MiB | 0.0% / 0% | 32.3 W | 69°C |
+| `dirA_both` (100 步短训) | 194 | **20,560 / 23,034 MiB** (89.3%) | 19,908 MiB | 41.3% / **100%** | 76.0 W (峰) | 81°C |
+| `dirA_action_expert_only` (100 步) | 152 | **20,542 / 23,034 MiB** (89.2%) | 19,723 MiB | 44.2% / **100%** | 74.7 W (峰) | 82°C |
+| `dirA_vlm_only` (100 步) | 150 | **20,540 / 23,034 MiB** (89.2%) | 19,576 MiB | 51.3% / **100%** | 74.6 W (峰) | 81°C |
+| **`aloha_long_train` (1,200 步长训)** | **435** | **20,560 / 23,034 MiB** (89.3%) | **20,462 MiB** | **88.2% / 100%** | **74.0 W (均)** | **78°C** |
+| `dirB_merge`（纯 CPU 阶段） | 45 | 200 / 23,034 MiB (0.9%) | 133 MiB | 0.0% / 0% | 32.3 W (峰) | 69°C |
 
 ### GPU 性能特征解读（回答“为什么平均利用率只有 41%~51%？”）
 1. **显存为何三组几乎都在 `20.5 GB`？**  
@@ -140,9 +152,36 @@ flowchart LR
    - **PyTorch `torch.compile` (CUDA Graphs + Triton)**：每步去噪耗时压至 $(166.22 - 109.36)/9 = \mathbf{6.32\text{ ms/step}}$（**单步去噪提速 5.18×！**），Prefix 预填充（SigLIP 27 层 ViT + Gemma-2B 18 层）占固定开销 **~103.0 ms（62.0%）**。
    - **架构优化启示**：编译加速后，**单步去噪已不再是主要瓶颈**；若想进一步把延迟压到 <80 ms，下一步最有效的手段不是把去噪步数从 5 砍到 1，而是做 **视觉 Token 剪枝/低分辨率编码、VLM KV Cache 跨帧复用或 FP8/INT4 量化**！
 
+### 4.4 双 MuJoCo 无头仿真闭环评测（230 局真实物理仿真 + 116 条 MP4 录屏）
+通过 **Client-Server WebSocket 三虚拟环境隔离架构**（模型服务 `/content/pi05_venv` Py3.11 + LIBERO 客户端 `/content/libero_venv` Py3.8 + ALOHA-Sim 客户端 `/content/aloha_venv` Py3.11，均走 NVIDIA EGL 无头渲染），在 NVIDIA L4 上完成了总计 **230 局**闭环仿真评测：
+
+#### (1) LIBERO-Spatial 闭环评测（10 个空间推理子任务 × 5 轮 = 50 局/组，`replan_steps=5`）
+
+| 评测配置 | 去噪步数 | 真实闭环成功率 | 端到端 Mean / P95 (ms) | 服务端模型耗时 (ms) | WebSocket 开销 (ms) | 等效控制频率 (Hz) | 保存视频（成功/总计） |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `pi05_base` (**Zero-shot** Baseline) | 10 | **0.00%** (0/50) | 209.82 / 212.26 | 191.31 | 18.51 | 23.83 Hz | 0 / 50 |
+| `pi05_libero` (标准 10 步) | **10** | **100.00%** (50/50) | 206.43 / 208.43 | 189.51 | 16.92 | **24.22 Hz** | **20 / 20** |
+| `pi05_libero` (加速 5 步) | **5** | **96.00%** (48/50) | 177.52 / 179.34 | 160.51 | 17.01 | **28.17 Hz** | **18 / 20** |
+| **`pi05_libero` (极限 3 步)** | **3** | **100.00%** (50/50) | **165.08 / 166.89** | **148.02** | **17.06** | **30.29 Hz** | **20 / 20** |
+
+> **关键闭环发现（面试王炸结论！）**：
+> 1. **域适应决定性作用**：`pi05_base` Zero-shot 在 LIBERO-Spatial 上为 **0.0% (0/50)**，微调后直接跃升至 **100.0% (50/50)**；
+> 2. **Flow Matching 直线传输特性闭环实证**：将去噪步数从 **10 步砍至 3 步（减少 70% 去噪计算）**，等效控制频率从 `24.22 Hz` 提升至 **`30.29 Hz`（+25.1%，跨过 30 Hz 实时闭环门槛）**，而 10 个子任务 50 局闭环成功率仍保持 **`100.00%` (50/50) 零衰减**，且平均完成步数基本一致（10 步均 104.2 步 vs 3 步均 102.7 步）；
+> 3. **Failure Case 精准归档**：5 步组仅有的 2 次失败（`Task 5 Ep 0` 从 ramekin 拿黑碗、`Task 9 Ep 0` 从木柜拿黑碗，均触及 220 步超时）已自动保存为独立 `*_failure.mp4` 视频用于失败归因分析；
+> 4. **端到端网络解耦开销**：实测本机 WebSocket + 图像序列化固定延迟仅 **~17.0 ms**，证明 Client-Server 架构在保证环境完全解耦的同时通信损耗可控。
+
+#### (2) ALOHA-Sim 14-DoF 双臂插孔闭环评测（`gym_aloha/AlohaInsertion-v0`, 15 局/组, `num_steps=5, replan_steps=5`）
+
+| 评测模型 | 离线最终 Loss | 闭环成功率 (r=4) | 平均最高阶段奖励 (`mean_max_reward`) | 端到端 Mean 延迟 (ms) | 等效控制频率 (Hz) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `aloha_lora_s100` (100 步短训) | 0.0377 | 0.0% (0/15) | `0.000` (全 0) | 194.16 | 25.75 Hz |
+| `aloha_lora_s1200` (1,200 步长训) | **0.0255** | 0.0% (0/15) | **`0.067`** *(Ep 5 达 `1.0`)* | 196.23 | 25.48 Hz |
+
+> **深度归因（面试极加分的反面实证）**：离线 Loss 已低至 `0.0255`（-88.2%），但在高难度毫米级双臂插孔闭环中仅从“全 0 乱动”进步到“开始接触目标（reward=1.0）”，尚未达到完整插孔（reward=4.0）。这用一手实测验证了 VLA 领域的两大核心规律：**① 离线 BC Loss 极低 ≠ 闭环高成功率（Covariate Shift 复合误差）；② 1,200 步×bs4（4,800 帧）相比双臂插孔所需的数十万帧样本量仍远远不足，且单顶视相机缺失腕部微距视角导致末端对准误差难以闭合。**
+
 ---
 
-## 5. 全程真实踩坑与源码级排错清单（8 个高含金量故事，面试直接讲！）
+## 5. 全程真实踩坑与源码级排错清单（13 个高含金量故事，面试直接讲！）
 
 面试官最爱问：“**你在这个项目里遇到过最难排查的问题是什么？怎么定位和解决的？**” 下面这 8 个全是你真实跑出来的硬核案例，随便挑 2–3 个讲都能碾压只会调包的候选人：
 
@@ -158,6 +197,9 @@ flowchart LR
 | **8** | **GPU 上 `test_lora_merge_and_eval.py` 出现 `1.74e-5` 微小误差** | NVIDIA GPU 上 JAX 默认启用 TF32 / 融合顺序差异，两步 einsum 与单步 einsum 在 fp32 下存在 `1e-4` 级舍入差 | 测试中显式启用 `jax.default_matmul_precision("highest")` 验证严格数学等价 |
 | **9** | **PyTorch 加载导出的 `model.safetensors` 报 `Unexpected key: embed_tokens.weight`** | 低内存优化使用了 `load_state_dict(..., assign=True)`，直接替换了张量引用，**打断了 `embed_tokens.weight` 与 `lm_head.weight` 之间的 Weight Tying（权重共享）** | `load_state_dict` 后显式调用 `pi0_model.paligemma_with_expert.paligemma.tie_weights()`，不仅彻底修复加载报错，还将 `model.safetensors` 体积从 **7.8 GB 瘦身至 6.8 GB（-1.0 GB）** |
 | **10** | **PyTorch 推理报 `transformers_replace is not installed correctly`** | OpenPI 的 `PI0Pytorch` 依赖将自定义 `transformers_replace` 补丁覆盖进 site-packages 的 `transformers/` 以支持 adaRMSNorm | 在 `scripts/setup_colab.sh` 中自动复制 `openpi/src/openpi/models_pytorch/transformers_replace/*` 至 `site-packages/transformers/` |
+| **11** | **LIBERO 依赖锁死 Python 3.8 + `torch 1.11`，与训练环境 `torch 2.7` 冲突** | 审查 `openpi/examples/libero/requirements.txt` 发现其针对 Py3.8 编译，强行混装会直接冲毁 `numpy<2` / `jax 0.5.3` / `torch 2.7` | 复刻官方 Client-Server 隔离思路，搭建 **三虚拟环境隔离**（`/content/pi05_venv` Py3.11、`/content/libero_venv` Py3.8、`/content/aloha_venv` Py3.11），通过本机 WebSocket 通信（实测开销仅 17 ms） |
+| **12** | **LIBERO 首次 import 卡死后台脚本 & MuJoCo 无显示器渲染失败** | `libero` 首次初始化会调用交互式 `input()` 询问数据路径；无显示器环境默认 GL 渲染报错 | 在 `setup_colab.sh` 中预写 `/tmp/libero/config.yaml` + `LIBERO_CONFIG_PATH=/tmp/libero`，并配置 NVIDIA EGL ICD JSON（`/usr/share/glvnd/egl_vendor.d/10_nvidia.json`）+ `MUJOCO_GL=egl` |
+| **13** | **WebSocket 闭环仿真首帧报 `1011 keepalive ping timeout`** | JAX 首次 `sample_actions` 触发 **37–47 秒同步 XLA JIT 编译**，阻塞了服务端事件循环，超过 `websockets` 默认 20 秒心跳超时 | 在 `serve_lora_policy.py` 开启端口监听前增加 `_warmup_policy_jit()` 用 1 条 dummy 样本预先完成编译，客户端连入后首帧延迟压至 ~0.17s，230 局零超时 |
 
 ---
 
@@ -205,13 +247,16 @@ flowchart LR
 
 ## 7. 可直接放进实习简历的项目描述（已填入今日真实实测数据）
 
-> **基于 π0.5 (OpenPI) 的 VLA 高效 LoRA 微调、跨本体适配与低开销部署框架**（GitHub: `no-bike/pi0.5forMyOwnStudy`）
-> - **VLA 模块化 LoRA 消融与单卡显存优化**：剖析 OpenPI 3.4B 参数树，修复官方 `get_freeze_filter()` 在单分支 LoRA 下误放开 2B VLM 的缺陷，构建 `both` / `action_expert_only` / `vlm_only` / `full_action_expert` 精确冻结与学习率调度框架；冻结 SigLIP 后可训练参数压至 0.72%–1.53%，在单卡 **NVIDIA L4 (23 GB)** 上以 20.5 GB 显存、100% GPU 利用率零 OOM 训练，实测 `both` Loss 降幅 **82.6%**（0.216 → 0.038），仅训 Action Expert LoRA（0.72% 参数）即可保留相近收敛并提速 **31.4%**。
-> - **LoRA 数学无损合并与多后端部署加速**：推导并修复 OpenPI `attn_vec_einsum` 跨头求和合并公式（误差 `< 1e-5`）及官方 PyTorch 转换路径/Weight Tying 缺陷，采用 `bfloat16` 流式融合将转换峰值主机 RAM 从 **53.6 GB 降至 21.8 GB（-59.3%）** 并导出 6.8 GB `model.safetensors`。在 L4 上系统评测 4 后端 × 4 去噪步数（16 组）：无损合并使 JAX 推理零损耗提速 **8.9%**（222.9 → 204.6 ms）；结合 **`torch.compile (reduce-overhead)`** 后 10 步去噪达 **172.4 ms (29.0 Hz)**（较 PyTorch Eager 480.0 ms 提速 **2.78×**、反超 JAX LoRA **29.3%**），单步去噪耗时从 32.7 ms 压至 **6.3 ms（5.2× 加速）**，5 步去噪即达 **35.6 Hz** 实时控制频率且单模型显存仅 **7.33 GB**。
-> - **声明式跨本体数据适配管线**：设计 `EmbodimentSpec` 与可逆变换层，统一适配 7-DoF LIBERO、14-DoF 双臂 ALOHA 与 6-DoF SO-100（自动处理缺失相机 mask、32-dim 动作填充/裁剪及 Delta/Absolute 可逆转换），并修复多进程 `norm_stats` 序列化瓶颈，端到端跑通 14-DoF ALOHA 跨本体微调。
+> **基于 π0.5 (OpenPI) 的 VLA 高效 LoRA 微调、跨本体适配与多后端闭环仿真部署**（GitHub: `no-bike/pi0.5forMyOwnStudy`）
+> - **VLA 模块化 LoRA 消融与单卡显存优化**：剖析 OpenPI 3.4B 参数树，修复官方 `get_freeze_filter()` 单分支 LoRA 误放开 2B VLM 的缺陷，构建 `both` / `action_expert_only` / `vlm_only` 精确冻结与学习率调度框架；冻结 SigLIP 后可训练参数压至 0.72%–1.53%，在单卡 **NVIDIA L4 (23 GB)** 上以 20.5 GB 显存零 OOM 稳定训练（1,200 步长训 GPU 平均利用率 **88.2%**，Loss 降幅 **88.2%**：0.216 → 0.0255；仅训 Action Expert LoRA 提速 **31.4%**）。
+> - **LoRA 数学无损合并与多后端推理加速**：推导修复 `attn_vec_einsum` 跨头求和合并公式（误差 `< 1e-5`）及官方 PyTorch 转换路径/Weight Tying 缺陷，采用 `bfloat16` 流式融合将转换峰值主机 RAM 从 **53.6 GB 降至 21.8 GB（-59.3%）** 并导出 6.8 GB `model.safetensors`。系统评测 4 后端 × 4 去噪步数（16 组）：无损合并使 JAX 推理零损耗提速 **8.9%**；结合 **`torch.compile (reduce-overhead)`** 将 10 步去噪从 PyTorch Eager **480.0 ms (10.4 Hz)** 压至 **172.4 ms (29.0 Hz，提速 2.78×)**、反超 JAX LoRA **29.3%**，单步去噪从 32.7 ms 降至 **6.3 ms（5.2× 加速）**，单模型显存仅 **7.33 GB**。
+> - **双 MuJoCo 无头闭环仿真与声明式跨本体管线**：设计 `EmbodimentSpec` 统一适配 7-DoF LIBERO、14-DoF ALOHA 与 6-DoF SO-100；采用三虚拟环境隔离 + 启动前 JAX JIT Warmup（根治 WebSocket `1011` 心跳超时）搭建 EGL 无头仿真闭环，完成 **230 局真实仿真评测（116 条 MP4 录屏）**：在 LIBERO-Spatial 上验证 Zero-shot **0.0%** → 微调 **100.0% (50/50)**，且去噪步数从 10 步压缩至 **3 步**后控制频率从 `24.2 Hz` 升至 **`30.29 Hz`（+25.1%）** 仍保持 **100.0% (50/50)** 零衰减；同时在 ALOHA-Sim 双臂插孔闭环中实证离线低 Loss（0.0255）与高精度闭环间的 Covariate Shift 差距。
 
 ---
 
-## 8. 后续若冲击更高简历上限（可选）
-- 本次 Colab L4 实验已全部完成并**断开删除运行时（停止计费）**，全部 checkpoint、日志、GPU 遥测 CSV 与 4 组基准结果均保存在你的 Google Drive `/MyDrive/pi05_project/` 中；
-- 后续如果花 20–30 元在 Vast.ai 租单卡 **RTX 4090** 跑 5k–10k 步 LIBERO + `scripts/run_eval_sweep.sh`，只需把最终 **LIBERO-Spatial 闭环任务成功率百分比 + 成功/失败对比 GIF** 补进仓库 README，这份项目经历就会直接拉满到具身智能算法/工程实习的顶尖水准！
+## 8. 全部持久化产出清单（Google Drive `/MyDrive/pi05_project/`）
+- `checkpoints/`：3 组 100 步消融 checkpoint + 1,200 步长训 checkpoint（`step 1199`）；
+- `eval_outputs/benchmark/`：4 后端 × 4 去噪步数（16 组）延迟与显存 JSON/MD 报告；
+- `eval_outputs/libero_spatial/`：4 组共 200 局闭环 JSON/MD 报表 + **110 条真实仿真 MP4 视频**（含 58 条成功录屏 + 52 条失败归因录屏）；
+- `eval_outputs/aloha_sim/`：2 组共 30 局双臂闭环报表 + **6 条双臂操作 MP4 视频**；
+- `experiment_logs/`：全部训练日志、服务端日志与 5 份 `nvidia-smi` GPU 遥测 CSV。
