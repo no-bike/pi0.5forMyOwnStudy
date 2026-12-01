@@ -112,7 +112,7 @@ def run_aloha_sim_eval(args) -> dict:
         save_vid = (
             args.save_video_mode == "all"
             or (args.save_video_mode == "failures_only" and not is_success)
-            or (args.save_video_mode == "sample" and (episode_idx < 3 or is_success))
+            or (args.save_video_mode == "sample" and (episode_idx < 3 or is_success or max_reward >= 1.0))
         )
         if replay_images and save_vid:
             suffix = f"success_r{int(max_reward)}" if is_success else f"fail_r{int(max_reward)}"

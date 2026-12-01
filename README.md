@@ -9,12 +9,12 @@
 
 ## 闭环仿真演示（MuJoCo EGL 无头实测）
 
-| LIBERO-Spatial Task 0（3 步去噪 · 30.29 Hz · 成功） | LIBERO-Spatial Task 3（3 步去噪 · 30.29 Hz · 成功） | ALOHA-Sim 14-DoF 双臂（5,000 步 LoRA · 25.8 Hz） |
+| LIBERO-Spatial Task 0（3 步去噪 · 30.29 Hz · 成功） | LIBERO-Spatial Task 3（3 步去噪 · 30.29 Hz · 成功） | ALOHA-Sim 14-DoF 双臂（5,000 步 LoRA · 双臂抓起 `r=2`） |
 | :---: | :---: | :---: |
-| ![LIBERO Task 0 3步去噪成功抓放](docs/figures/demo_libero_task0_success.gif) | ![LIBERO Task 3 3步去噪成功抓放](docs/figures/demo_libero_task3_success.gif) | ![ALOHA-Sim 14-DoF双臂闭环策略](docs/figures/demo_aloha_bimanual_step4999.gif) |
-| *Pick up black bowl between plate and ramekin → plate* | *Pick up black bowl on cookie box → plate* | *14-DoF 双臂闭环策略（`both` LoRA, `replan=5`）* |
+| ![LIBERO Task 0 3步去噪成功抓放](docs/figures/demo_libero_task0_success.gif) | ![LIBERO Task 3 3步去噪成功抓放](docs/figures/demo_libero_task3_success.gif) | ![ALOHA-Sim 14-DoF双臂抓起闭环策略](docs/figures/demo_aloha_bimanual_step4999.gif) |
+| *Pick up black bowl between plate and ramekin → plate* | *Pick up black bowl on cookie box → plate* | *14-DoF 双臂协同夹取红/蓝件并抬离桌面（`ep06`, `replan=5`）* |
 
-> 注：以上动图均由本仓库 [scripts/mp4_to_gif.py](scripts/mp4_to_gif.py) 直接从 NVIDIA L4 实测录屏 MP4 转换而来；LIBERO 组为 `pi05_libero @ 3 denoising steps`（50/50 全胜，165.08 ms），ALOHA 组为 `step 4,999` 采样录屏（`ep00`；该组 15 局完整评测中最高阶段奖励达 `2.0` 双臂抓起，`mean_max_reward = 0.267`）。
+> 注：以上动图均由本仓库 [scripts/mp4_to_gif.py](scripts/mp4_to_gif.py) 直接从实测 MuJoCo 录屏 MP4 转换而来；LIBERO 组为 `pi05_libero @ 3 denoising steps`（50/50 全胜，165.08 ms），ALOHA 组为 `step 4,999` 确定性复现录屏（`ep06`，左右双臂同步夹紧并抬起红/蓝件，阶段奖励 `2.0 / 4.0`）。
 
 ---
 
