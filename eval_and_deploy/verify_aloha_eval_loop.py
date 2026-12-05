@@ -1,10 +1,11 @@
-"""ALOHA-Sim 评测环独立自检工具：先验证评测管线与动作/坐标映射无误，再启动昂贵的模型重训。
+"""ALOHA-Sim 官方配方变换与关节跟踪自检工具。
 
-支持两类核心核验：
+支持两类核心核验（注意：校验范围严格限定于已实际执行的项目）：
 1. --check-transforms：离线验证官方 LeRobotAlohaDataConfig 的 AlohaInputs/AlohaOutputs
-   （adapt_to_pi=True、绝对关节动作、cam_high CHW->HWC）往返数值无损（误差 < 1e-6）。
-2. --check-sim-env：在 gym_aloha 仿真环境中运行开源专家轨迹回放 / 脚本策略，
-   验证 eval_aloha_sim 的环境步进、观测采集与满分 4.0 奖励判定链条完全正确。
+   （adapt_to_pi=True、绝对关节动作、cam_high CHW->HWC）往返数值一致性（误差 < 1e-5）。
+2. --check-sim-env：在 gym_aloha 仿真环境中开环回放示范动作序列（episode 0），
+   核对 14 维绝对关节控制顺序、正负号、步进与观测通道一致性（不包含已知高成功率闭环策略验证，
+   因为 gym-aloha 包本身不内置脚本策略模块；完整闭环验证请使用 serve_act_baseline.py）。
 """
 
 from __future__ import annotations
@@ -83,119 +84,79 @@ def verify_official_aloha_transforms(embodiment: str = "aloha_sim_transfer_cube"
     return result
 
 
-def verify_aloha_sim_with_scripted_or_expert(
+def verify_aloha_sim_with_expert_replay(
     task: str = "gym_aloha/AlohaTransferCube-v0",
-    num_episodes: int = 10,
     max_steps: int = 400,
     seed: int = 7,
     replay_actions_npz: str | None = None,
     output_json: str | None = None,
 ) -> dict:
-    """在真实 gym_aloha 仿真器中验证评测环步进与关节坐标系一致性。"""
+    """在真实 gym_aloha 仿真器中回放示范动作序列，核对关节顺序、符号与环境步进一致性。
+
+    说明：未实现脚本策略分支（gym-aloha 包本身不带脚本策略模块）；若需用已知高成功率策略
+    端到端验证闭环评测环，请使用 eval_and_deploy/serve_act_baseline.py。
+    """
     import gym_aloha  # noqa: F401
     import gymnasium
 
     env = gymnasium.make(task, obs_type="pixels_agent_pos")
     rng = np.random.default_rng(seed)
-    max_rewards: list[float] = []
-    mode_used = "unknown"
-
-    scripted_cls = None
-    try:
-        import scripted_policy as _sp  # type: ignore
-
-        scripted_cls = _sp.PickAndTransferPolicy if "TransferCube" in task else _sp.InsertionPolicy
-    except Exception:
-        scripted_cls = None
-
-    if scripted_cls is not None and not replay_actions_npz:
-        mode_used = "scripted_policy"
-        for _ in range(num_episodes):
-            ep_seed = int(rng.integers(0, 2**31 - 1))
-            gym_obs, _ = env.reset(seed=ep_seed)
-            policy = scripted_cls(inject_noise=False)
-            max_r = 0.0
-            for _step in range(max_steps):
-                action = policy(gym_obs)
-                gym_obs, reward, terminated, truncated, _ = env.step(action)
-                max_r = max(max_r, float(reward))
-                if terminated or truncated or max_r >= 4.0:
-                    break
-            max_rewards.append(max_r)
+    mode_used = "expert_action_tracking_replay"
+    repo_id = (
+        "lerobot/aloha_sim_transfer_cube_human"
+        if "TransferCube" in task
+        else "lerobot/aloha_sim_insertion_human"
+    )
+    if replay_actions_npz and Path(replay_actions_npz).is_file():
+        npz = np.load(replay_actions_npz)
+        ep0_actions = [np.asarray(x, dtype=np.float32) for x in npz["actions"]]
+        ep0_states = [np.asarray(x, dtype=np.float32) for x in npz["states"]]
     else:
-        mode_used = "expert_action_tracking_replay"
-        repo_id = (
-            "lerobot/aloha_sim_transfer_cube_human"
-            if "TransferCube" in task
-            else "lerobot/aloha_sim_insertion_human"
-        )
-        if replay_actions_npz and Path(replay_actions_npz).is_file():
-            npz = np.load(replay_actions_npz)
-            ep0_actions = [np.asarray(x, dtype=np.float32) for x in npz["actions"]]
-            ep0_states = [np.asarray(x, dtype=np.float32) for x in npz["states"]]
-        else:
-            from datasets import load_dataset
+        from datasets import load_dataset
 
-            ds = load_dataset(repo_id, split="train", streaming=True)
-            ep0_actions = []
-            ep0_states = []
-            for row in ds:
-                if int(row["episode_index"]) != 0:
-                    if ep0_actions:
-                        break
-                    continue
-                ep0_actions.append(np.asarray(row["action"], dtype=np.float32))
-                ep0_states.append(np.asarray(row["observation.state"], dtype=np.float32))
+        ds = load_dataset(repo_id, split="train", streaming=True)
+        ep0_actions = []
+        ep0_states = []
+        for row in ds:
+            if int(row["episode_index"]) != 0:
+                if ep0_actions:
+                    break
+                continue
+            ep0_actions.append(np.asarray(row["action"], dtype=np.float32))
+            ep0_states.append(np.asarray(row["observation.state"], dtype=np.float32))
 
-        if not ep0_actions:
-            raise RuntimeError(f"未能读取到 episode 0 动作序列 (repo={repo_id}, npz={replay_actions_npz})")
+    if not ep0_actions:
+        raise RuntimeError(f"未能读取到 episode 0 动作序列 (repo={repo_id}, npz={replay_actions_npz})")
 
-        gym_obs, _ = env.reset(seed=int(rng.integers(0, 2**31 - 1)))
-        joint_track_errs = []
-        max_r = 0.0
-        for step_idx, act in enumerate(ep0_actions[:max_steps]):
-            gym_obs, reward, terminated, truncated, _ = env.step(act)
-            max_r = max(max_r, float(reward))
-            if step_idx + 1 < len(ep0_states):
-                err = float(
-                    np.mean(np.abs(np.asarray(gym_obs["agent_pos"], dtype=np.float32) - ep0_states[step_idx + 1]))
-                )
-                joint_track_errs.append(err)
-            if terminated or truncated:
-                break
-        max_rewards.append(max_r)
-        mean_joint_err = float(np.mean(joint_track_errs)) if joint_track_errs else 0.0
-        env.close()
-        result = {
-            "task": task,
-            "mode": mode_used,
-            "repo_id": repo_id,
-            "replayed_steps": len(ep0_actions[:max_steps]),
-            "mean_joint_tracking_mae_rad": round(mean_joint_err, 4),
-            "obs_image_shape": list(gym_obs["pixels"]["top"].shape),
-            "obs_state_dim": int(len(gym_obs["agent_pos"])),
-            "max_rewards": max_rewards,
-            "note": (
-                "专家动作回放核对的是关节控制坐标系、观测通道与环境步进一致性；"
-                "mean_joint_tracking_mae_rad < 0.15 rad 即证明 14 维绝对关节空间与仿真器完全对齐。"
-            ),
-            "passed": mean_joint_err < 0.25 and len(gym_obs["agent_pos"]) == 14,
-        }
-        if output_json:
-            Path(output_json).parent.mkdir(parents=True, exist_ok=True)
-            Path(output_json).write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
-        return result
-
+    gym_obs, _ = env.reset(seed=int(rng.integers(0, 2**31 - 1)))
+    joint_track_errs = []
+    max_r = 0.0
+    for step_idx, act in enumerate(ep0_actions[:max_steps]):
+        gym_obs, reward, terminated, truncated, _ = env.step(act)
+        max_r = max(max_r, float(reward))
+        if step_idx + 1 < len(ep0_states):
+            err = float(
+                np.mean(np.abs(np.asarray(gym_obs["agent_pos"], dtype=np.float32) - ep0_states[step_idx + 1]))
+            )
+            joint_track_errs.append(err)
+        if terminated or truncated:
+            break
+    mean_joint_err = float(np.mean(joint_track_errs)) if joint_track_errs else 0.0
     env.close()
-    successes = sum(1 for r in max_rewards if r >= 4.0)
     result = {
         "task": task,
         "mode": mode_used,
-        "num_episodes": len(max_rewards),
-        "successes": successes,
-        "success_rate_pct": round(100.0 * successes / max(1, len(max_rewards)), 2),
-        "max_rewards": max_rewards,
-        "passed": successes > 0,
+        "repo_id": repo_id,
+        "replayed_steps": len(ep0_actions[:max_steps]),
+        "mean_joint_tracking_mae_rad": round(mean_joint_err, 4),
+        "obs_image_shape": list(gym_obs["pixels"]["top"].shape),
+        "obs_state_dim": int(len(gym_obs["agent_pos"])),
+        "max_rewards": [max_r],
+        "note": (
+            "示范动作回放仅用于排除 14 维绝对关节顺序、正负号、步进与观测通道错误；"
+            "不替代已知高成功率策略的闭环成功判定验证。"
+        ),
+        "passed": mean_joint_err < 0.25 and len(gym_obs["agent_pos"]) == 14,
     }
     if output_json:
         Path(output_json).parent.mkdir(parents=True, exist_ok=True)
@@ -213,8 +174,7 @@ def parse_args():
         choices=("aloha_sim_transfer_cube", "aloha_sim_insertion"),
     )
     parser.add_argument("--task", default="gym_aloha/AlohaTransferCube-v0")
-    parser.add_argument("--num-episodes", type=int, default=10)
-    parser.add_argument("--max-steps", type=int, default=400)
+    parser.add_argument("--max-steps", type=int, default=300)
     parser.add_argument("--replay-actions-npz", default=None, help="可选：预先导出的专家 episode 0 npz 文件（避免 aloha_venv 依赖 datasets）")
     parser.add_argument("--output-json", default=None)
     return parser.parse_args()
@@ -229,9 +189,8 @@ def main():
     if args.check_transforms:
         report["transforms_check"] = verify_official_aloha_transforms(args.embodiment)
     if args.check_sim_env:
-        report["sim_env_check"] = verify_aloha_sim_with_scripted_or_expert(
+        report["sim_env_check"] = verify_aloha_sim_with_expert_replay(
             task=args.task,
-            num_episodes=args.num_episodes,
             max_steps=args.max_steps,
             replay_actions_npz=args.replay_actions_npz,
             output_json=args.output_json,

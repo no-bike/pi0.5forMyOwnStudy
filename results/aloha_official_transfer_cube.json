@@ -1,0 +1,123 @@
+{
+  "task": "gym_aloha/AlohaTransferCube-v0",
+  "dataset": "lerobot/aloha_sim_transfer_cube_human",
+  "dataset_frames": 20000,
+  "eval_protocol": {
+    "episodes_per_ckpt": 50,
+    "max_steps": 300,
+    "replan_steps": 10,
+    "num_steps_denoise": 10,
+    "seed": 7,
+    "obs_format": "aloha_official",
+    "env_max_episode_steps": 300,
+    "cli_max_steps_arg_used_in_st0": 400,
+    "note": "gym-aloha 0.1.0-0.1.5 注册 max_episode_steps=300，eval_aloha_sim.py 不覆盖上限，实际每局均在 300 步截断。"
+  },
+  "reference_baseline": {
+    "name": "LeRobot ACT (lerobot/act_aloha_sim_transfer_cube_human)",
+    "success_rate_pct": 83.0,
+    "episodes": 500,
+    "source": "https://huggingface.co/lerobot/act_aloha_sim_transfer_cube_human",
+    "checked_date": "2026-12-06"
+  },
+  "runs": {
+    "st0": {
+      "label": "discrete_state_input=False (st0, 2026-12-05)",
+      "discrete_state_input": false,
+      "batch_size": 8,
+      "gpu_util_avg_pct": 96.5,
+      "checkpoints": [
+        {
+          "step": 2500,
+          "epochs": 1.0,
+          "total_episodes": 50,
+          "total_successes": 0,
+          "success_rate_pct": 0.0,
+          "success_rate_ci95_pct": [
+            0.0,
+            7.13
+          ],
+          "grasp_or_better_count": 36,
+          "grasp_or_better_pct": 72.0,
+          "mean_max_reward": 1.56,
+          "reward_distribution": {
+            "0": 8,
+            "1": 6,
+            "2": 36,
+            "3": 0,
+            "4": 0
+          },
+          "client_mean_ms": 236.82,
+          "client_p95_ms": 238.84,
+          "server_mean_ms": 219.52,
+          "mean_steps": 300.0,
+          "failures_hit_300_steps": 50,
+          "failures_total": 50,
+          "failure_steps_distribution": {
+            "300": 50
+          }
+        },
+        {
+          "step": 7500,
+          "epochs": 3.0,
+          "total_episodes": 50,
+          "total_successes": 2,
+          "success_rate_pct": 4.0,
+          "success_rate_ci95_pct": [
+            1.1,
+            13.46
+          ],
+          "grasp_or_better_count": 29,
+          "grasp_or_better_pct": 58.0,
+          "mean_max_reward": 1.36,
+          "reward_distribution": {
+            "0": 15,
+            "1": 6,
+            "2": 27,
+            "3": 0,
+            "4": 2
+          },
+          "client_mean_ms": 237.68,
+          "client_p95_ms": 239.6,
+          "server_mean_ms": 220.29,
+          "mean_steps": 298.3,
+          "failures_hit_300_steps": 48,
+          "failures_total": 48,
+          "failure_steps_distribution": {
+            "300": 48
+          }
+        },
+        {
+          "step": 9999,
+          "epochs": 4.0,
+          "total_episodes": 50,
+          "total_successes": 3,
+          "success_rate_pct": 6.0,
+          "success_rate_ci95_pct": [
+            2.06,
+            16.22
+          ],
+          "grasp_or_better_count": 34,
+          "grasp_or_better_pct": 68.0,
+          "mean_max_reward": 1.62,
+          "reward_distribution": {
+            "0": 9,
+            "1": 7,
+            "2": 31,
+            "3": 0,
+            "4": 3
+          },
+          "client_mean_ms": 237.74,
+          "client_p95_ms": 239.64,
+          "server_mean_ms": 220.34,
+          "mean_steps": 298.6,
+          "failures_hit_300_steps": 47,
+          "failures_total": 47,
+          "failure_steps_distribution": {
+            "300": 47
+          }
+        }
+      ]
+    }
+  }
+}

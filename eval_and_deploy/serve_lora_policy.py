@@ -46,6 +46,8 @@ def resolve_policy_config(
     validate_manifest: bool = True,
 ):
     """根据加载来源自动组装匹配的 TrainConfig（无需修改官方 openpi 注册表）。"""
+    if discrete_state_input is True and embodiment is None:
+        raise ValueError("启用 --discrete-state-input 时必须同时指定 --embodiment（例如 aloha_sim_transfer_cube），避免该开关被静默忽略。")
     if pretrained is not None:
         if pretrained not in PRETRAINED_PRESETS:
             raise ValueError(f"不支持的 pretrained 预设: {pretrained}，可选: {tuple(PRETRAINED_PRESETS)}")

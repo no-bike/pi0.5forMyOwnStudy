@@ -16,7 +16,7 @@ if str(PROJECT_DIR) not in sys.path:
 
 from eval_and_deploy.serve_lora_policy import PRETRAINED_PRESETS, create_serving_policy
 from openpi.policies import libero_policy
-from train_config import LORA_MODES
+from train_config import LORA_MODES, is_official_aloha_sim_embodiment
 
 
 def _try_get_peak_gpu_mem_mb() -> float | None:
@@ -45,6 +45,12 @@ def _make_sample_for_embodiment(embodiment: str | None) -> dict:
     """根据本体生成匹配的随机推理样本。"""
     if embodiment is None or embodiment == "libero_franka":
         return libero_policy.make_libero_example()
+    if is_official_aloha_sim_embodiment(embodiment):
+        return {
+            "state": np.random.uniform(-1.0, 1.0, size=(14,)).astype(np.float32),
+            "images": {"cam_high": np.random.randint(0, 256, size=(3, 224, 224), dtype=np.uint8)},
+            "prompt": "Transfer cube" if "transfer_cube" in embodiment else "Insert the peg into the socket",
+        }
     from custom_embodiment.robot_spec import load_embodiment_spec
 
     spec = load_embodiment_spec(embodiment)
@@ -67,6 +73,7 @@ def benchmark_single_setting(
     is_merged_dense: bool,
     embodiment: str | None,
     action_horizon: int | None,
+    discrete_state_input: bool | None = None,
     num_steps: int,
     replan_steps: int,
     warmup: int,
@@ -82,6 +89,7 @@ def benchmark_single_setting(
         is_merged_dense=is_merged_dense,
         embodiment=embodiment,
         action_horizon=action_horizon,
+        discrete_state_input=discrete_state_input,
         num_steps=num_steps,
         pytorch_compile_mode=pytorch_compile_mode,
         pytorch_device=pytorch_device,
@@ -143,6 +151,11 @@ def parse_args():
     parser.add_argument("--lora-mode", choices=LORA_MODES, default="both")
     parser.add_argument("--embodiment", default=None, help="机器人本体预设名或 JSON 路径（默认 LIBERO）")
     parser.add_argument("--action-horizon", type=int, default=None, help="覆盖 action_horizon")
+    parser.add_argument(
+        "--discrete-state-input",
+        action="store_true",
+        help="仅官方 ALOHA 预设生效：开启 π0.5 离散关节状态输入（必须配合 --embodiment）",
+    )
     parser.add_argument("--merged-dense", action="store_true")
     parser.add_argument("--num-steps-list", type=int, nargs="+", default=[10, 5, 3, 1], help="要扫描的去噪步数列表")
     parser.add_argument("--replan-steps", type=int, default=5, help="计算等效控制频率用的重规划步数")
@@ -169,6 +182,7 @@ def main():
             is_merged_dense=args.merged_dense,
             embodiment=args.embodiment,
             action_horizon=args.action_horizon,
+            discrete_state_input=True if args.discrete_state_input else None,
             num_steps=num_steps,
             replan_steps=args.replan_steps,
             warmup=args.warmup,

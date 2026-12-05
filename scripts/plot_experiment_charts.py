@@ -1,7 +1,9 @@
-"""根据 NVIDIA L4 实测数据生成 5 张高清中文实验可视化图表。"""
+"""根据 NVIDIA L4 实测数据与 results/ JSON 生成 6 张高清中文实验可视化图表。"""
 
 from __future__ import annotations
 
+import argparse
+import json
 from pathlib import Path
 import matplotlib
 
@@ -9,8 +11,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-# 配置 macOS 清晰中文字体与统一科研配色
-plt.rcParams["font.sans-serif"] = ["PingFang SC", "Hiragino Sans GB", "Heiti TC", "Arial Unicode MS", "DejaVu Sans"]
+# 配置跨平台清晰中文字体与统一科研配色
+plt.rcParams["font.sans-serif"] = ["PingFang SC", "Hiragino Sans GB", "Heiti TC", "Arial Unicode MS", "SimHei", "DejaVu Sans"]
 plt.rcParams["axes.unicode_minus"] = False
 plt.rcParams["figure.dpi"] = 180
 plt.rcParams["axes.spines.top"] = False
@@ -19,18 +21,21 @@ plt.rcParams["axes.grid"] = True
 plt.rcParams["grid.alpha"] = 0.25
 plt.rcParams["grid.linestyle"] = "--"
 
-ARTIFACT_DIR = Path("/Users/qu/.gemini/antigravity/brain/56e67a41-504a-4ac1-91ee-49d6f3e2a8ca")
-REPO_FIG_DIR = Path("/Users/qu/Documents/ChatGPT/MyEmbodiedAIWay/pi0.5forMyOwnStudy/docs/figures")
-REPO_FIG_DIR.mkdir(parents=True, exist_ok=True)
+PROJECT_DIR = Path(__file__).resolve().parent.parent
+REPO_FIG_DIR = PROJECT_DIR / "docs" / "figures"
+RESULTS_DIR = PROJECT_DIR / "results"
+EXTRA_OUTPUT_DIR: Path | None = None
 
 
 def save_fig(fig: plt.Figure, filename: str) -> None:
-    p1 = ARTIFACT_DIR / filename
-    p2 = REPO_FIG_DIR / filename
-    fig.savefig(p1, bbox_inches="tight", facecolor="white")
-    fig.savefig(p2, bbox_inches="tight", facecolor="white")
+    REPO_FIG_DIR.mkdir(parents=True, exist_ok=True)
+    p_repo = REPO_FIG_DIR / filename
+    fig.savefig(p_repo, bbox_inches="tight", facecolor="white")
+    if EXTRA_OUTPUT_DIR is not None:
+        EXTRA_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+        fig.savefig(EXTRA_OUTPUT_DIR / filename, bbox_inches="tight", facecolor="white")
     plt.close(fig)
-    print(f"已生成图表: {p1.name}")
+    print(f"已生成图表: {p_repo}")
 
 
 def plot_fig1_ablation_and_5k_loss():
@@ -324,10 +329,133 @@ def plot_fig5_aloha_scaling_and_replan():
     save_fig(fig, "fig5_aloha_scaling_and_replan.png")
 
 
-if __name__ == "__main__":
+def plot_fig6_aloha_official_transfer_cube():
+    """图 6：官方数据配方对齐（AlohaTransferCube-v0）50 局评测曲线与阶段奖励分布（数据来自 results/ JSON）。"""
+    json_path = RESULTS_DIR / "aloha_official_transfer_cube.json"
+    if not json_path.is_file():
+        print(f"跳过图 6：未找到数据文件 {json_path}")
+        return
+    data = json.loads(json_path.read_text(encoding="utf-8"))
+    runs = data.get("runs", {})
+    ref = data.get("reference_baseline", {})
+    ref_sr = float(ref.get("success_rate_pct", 83.0))
+
+    has_st1 = "st1" in runs and bool(runs["st1"].get("checkpoints"))
+    primary_key = "st1" if has_st1 else "st0"
+    primary_ckpts = runs[primary_key]["checkpoints"]
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.6, 5.4))
+    fig.patch.set_facecolor("white")
+
+    # 左图：成功率（带 95% Wilson CI）对比 + ACT 模型卡 83.0% (500 局) 参考线
+    if has_st1:
+        st0_ckpts = runs["st0"]["checkpoints"]
+        st1_ckpts = runs["st1"]["checkpoints"]
+        s0 = [c["epochs"] for c in st0_ckpts]
+        y0 = [c["success_rate_pct"] for c in st0_ckpts]
+        e0 = np.vstack([
+            [c["success_rate_pct"] - c["success_rate_ci95_pct"][0] for c in st0_ckpts],
+            [c["success_rate_ci95_pct"][1] - c["success_rate_pct"] for c in st0_ckpts],
+        ])
+        s1 = [c["epochs"] for c in st1_ckpts]
+        y1 = [c["success_rate_pct"] for c in st1_ckpts]
+        e1 = np.vstack([
+            [c["success_rate_pct"] - c["success_rate_ci95_pct"][0] for c in st1_ckpts],
+            [c["success_rate_ci95_pct"][1] - c["success_rate_pct"] for c in st1_ckpts],
+        ])
+        ax1.errorbar(s0, y0, yerr=e0, fmt="-o", color="#64748B", lw=2.0, ms=6, capsize=4,
+                     label="st0: discrete_state_input=False (n=50/点)")
+        ax1.errorbar(s1, y1, yerr=e1, fmt="-s", color="#1D4ED8", lw=2.4, ms=7, capsize=5,
+                     label="st1: discrete_state_input=True (n=50/点)")
+        for x_v, y_v, c in zip(s1, y1, st1_ckpts):
+            ax1.text(x_v, c["success_rate_ci95_pct"][1] + 1.8, f"{y_v:.0f}%\n({c['total_successes']}/{c['total_episodes']})",
+                     ha="center", va="bottom", fontsize=8.8, fontweight="bold", color="#1E3A8A")
+        ax1.set_xlabel("训练量（Epoch，每 Epoch = 20,000 帧）")
+        ax1.set_title("A. 状态输入开关对照（st0 vs st1，带 95% Wilson CI）", fontsize=11.6, fontweight="bold", pad=10)
+    else:
+        x = np.arange(len(primary_ckpts))
+        labels = [f"{c['step']:,} 步\n({c['epochs']:.0f} Epoch)" for c in primary_ckpts]
+        sr = np.array([c["success_rate_pct"] for c in primary_ckpts])
+        ci_low = np.array([c["success_rate_ci95_pct"][0] for c in primary_ckpts])
+        ci_high = np.array([c["success_rate_ci95_pct"][1] for c in primary_ckpts])
+        yerr = np.vstack([sr - ci_low, ci_high - sr])
+        ax1.bar(x, sr, width=0.42, color="#60A5FA", edgecolor="#1D4ED8", lw=1.4, label="闭环成功率 % (满分 r=4, n=50)")
+        ax1.errorbar(x, sr, yerr=yerr, fmt="none", ecolor="#1D4ED8", elinewidth=1.6, capsize=5, label="95% Wilson 置信区间")
+        for xi, val, hi, c in zip(x, sr, ci_high, primary_ckpts):
+            ax1.text(xi, hi + 1.6, f"{val:.1f}% ({c['total_successes']}/{c['total_episodes']})",
+                     ha="center", va="bottom", fontsize=9.2, fontweight="bold", color="#1D4ED8")
+        ax1.set_xticks(x)
+        ax1.set_xticklabels(labels, fontsize=10)
+        ax1.set_title("A. TransferCube 官方数据配方 50 局成功率（95% Wilson CI）", fontsize=11.4, fontweight="bold", pad=10)
+
+    ax1.axhline(ref_sr, color="#DC2626", ls="--", lw=1.6,
+                label=f"LeRobot ACT 基线: {ref_sr:.1f}% (500 局，据 HF 模型卡)")
+    ax1.set_ylim(0, 96)
+    ax1.set_ylabel("闭环成功率 (%)", fontsize=10.8, fontweight="bold")
+    ax1.legend(loc="center right", fontsize=8.4, framealpha=0.95)
+
+    # 右图：主实验各里程碑 50 局阶段奖励分布（0/1/2/3/4）
+    xr = np.arange(len(primary_ckpts))
+    r_labels = [f"{c['step']:,} 步\n({c['epochs']:.0f} ep)" for c in primary_ckpts]
+    r0 = np.array([int(c["reward_distribution"].get("0", 0)) for c in primary_ckpts])
+    r1 = np.array([int(c["reward_distribution"].get("1", 0)) for c in primary_ckpts])
+    r2 = np.array([int(c["reward_distribution"].get("2", 0)) for c in primary_ckpts])
+    r3 = np.array([int(c["reward_distribution"].get("3", 0)) for c in primary_ckpts])
+    r4 = np.array([int(c["reward_distribution"].get("4", 0)) for c in primary_ckpts])
+
+    ax2.bar(xr, r0, width=0.50, color="#E5E7EB", edgecolor="#9CA3AF", label="r=0 未触碰")
+    ax2.bar(xr, r1, width=0.50, bottom=r0, color="#FDE68A", edgecolor="#D97706", label="r=1 碰到右爪")
+    ax2.bar(xr, r2, width=0.50, bottom=r0 + r1, color="#38BDF8", edgecolor="#0284C7", label="r=2 右爪提离桌面")
+    if np.any(r3 > 0):
+        ax2.bar(xr, r3, width=0.50, bottom=r0 + r1 + r2, color="#A78BFA", edgecolor="#7C3AED", label="r=3 碰到左爪")
+    ax2.bar(xr, r4, width=0.50, bottom=r0 + r1 + r2 + r3, color="#16A34A", edgecolor="#15803D", label="r=4 左爪接住离桌")
+
+    for i, c in enumerate(primary_ckpts):
+        if r0[i] >= 3:
+            ax2.text(xr[i], r0[i] / 2, f"{r0[i]}", ha="center", va="center", fontsize=9, color="#374151")
+        if r1[i] >= 3:
+            ax2.text(xr[i], r0[i] + r1[i] / 2, f"{r1[i]}", ha="center", va="center", fontsize=9, color="#92400E")
+        if r2[i] >= 4:
+            ax2.text(xr[i], r0[i] + r1[i] + r2[i] / 2, f"{r2[i]}", ha="center", va="center", fontsize=9.2, fontweight="bold", color="#0C4A6E")
+        if r4[i] > 0:
+            ax2.text(xr[i], c["total_episodes"] + 0.9, f"成功 {r4[i]}/{c['total_episodes']}",
+                     ha="center", va="bottom", fontsize=9.2, fontweight="bold", color="#15803D")
+
+    ax2.set_ylim(0, 62)
+    ax2.set_yticks([0, 10, 20, 30, 40, 50])
+    ax2.set_xticks(xr)
+    ax2.set_xticklabels(r_labels, fontsize=9.8)
+    ax2.set_ylabel("局数（每组 n = 50 局）", fontsize=10.8, fontweight="bold")
+    title_tag = "st1（状态输入开）" if has_st1 else "st0（状态输入关）"
+    ax2.set_title(f"B. 每组 50 局阶段奖励分布（{title_tag}）", fontsize=11.4, fontweight="bold", pad=10)
+    ax2.legend(loc="upper center", ncol=4, fontsize=8.2, framealpha=0.95, columnspacing=0.8)
+
+    fig.suptitle(
+        "AlohaTransferCube-v0 官方数据配方实测（绝对关节动作 + adapt_to_pi=True + action_horizon=50）",
+        fontsize=12.2,
+        fontweight="bold",
+        y=0.99,
+    )
+    fig.tight_layout(rect=[0, 0, 1, 0.94])
+    save_fig(fig, "fig6_aloha_official_recipe_transfer_cube.png")
+
+
+def main():
+    global EXTRA_OUTPUT_DIR
+    parser = argparse.ArgumentParser(description="生成项目实验可视化图表")
+    parser.add_argument("--extra-output-dir", default=None, help="可选：额外同步保存图表的目录")
+    args = parser.parse_args()
+    if args.extra_output_dir:
+        EXTRA_OUTPUT_DIR = Path(args.extra_output_dir)
+
     plot_fig1_ablation_and_5k_loss()
     plot_fig2_gpu_and_ram_optimization()
     plot_fig3_inference_benchmark()
     plot_fig4_libero_closed_loop()
     plot_fig5_aloha_scaling_and_replan()
-    print("全部 5 张高清可视化图表生成完成！")
+    plot_fig6_aloha_official_transfer_cube()
+    print("全部 6 张高清可视化图表生成完成！")
+
+
+if __name__ == "__main__":
+    main()

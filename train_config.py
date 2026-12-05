@@ -264,24 +264,35 @@ def manifest_path_for_train_config(train_cfg) -> Path:
     return Path(train_cfg.checkpoint_base_dir) / train_cfg.name / f"{train_cfg.exp_name}.manifest.json"
 
 
-def manifest_path_for_checkpoint(checkpoint_dir: str | Path) -> Path:
-    """根据 checkpoint 步骤目录（.../<config_name>/<exp_name>/<step>）定位其实验 manifest 路径。"""
+def manifest_path_for_checkpoint(checkpoint_dir: str | Path) -> Path | None:
+    """定位 checkpoint 对应的配置清单路径。
+
+    支持两种常见布局：
+    1. 导出目录内部：<export_dir>/manifest.json（用于 merge_lora_to_pytorch 导出的 Dense JAX / PyTorch 目录）；
+    2. 标准训练目录旁：<base>/<config_name>/<exp_name>.manifest.json（对应 .../<config_name>/<exp_name>/<step>）。
+    对直接位于根目录或 /tmp 等浅层临时路径下的目录返回 None，避免拼出无意义路径。
+    """
     ckpt = Path(checkpoint_dir).resolve()
-    return ckpt.parent.parent / f"{ckpt.parent.name}.manifest.json"
+    inside = ckpt / "manifest.json"
+    if inside.is_file():
+        return inside
+    parent = ckpt.parent
+    grandparent = parent.parent
+    # 浅层路径（如 /tmp/fake_ckpt -> parent=/private/tmp）不应向上拼出 /private/tmp.manifest.json
+    if parent == grandparent or parent.name in ("", "tmp", "var", "content"):
+        return None
+    return grandparent / f"{parent.name}.manifest.json"
 
 
-def write_train_manifest(
+def _build_manifest_payload(
     train_cfg,
     *,
     embodiment: str | None = None,
     lora_mode: str | None = None,
     freeze_vision: bool = False,
     freeze_action_projections: bool = False,
-) -> Path:
-    """将解析后的完整训练配置写入实验目录旁的 manifest JSON（不被 --overwrite 清理）。"""
-    path = manifest_path_for_train_config(train_cfg)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
+) -> dict:
+    return {
         "exp_name": train_cfg.exp_name,
         "config_name": train_cfg.name,
         "embodiment": embodiment,
@@ -304,6 +315,60 @@ def write_train_manifest(
         "started_at": datetime.now(timezone.utc).isoformat(),
         "git_commit": _get_git_commit(),
     }
+
+
+def write_train_manifest(
+    train_cfg,
+    *,
+    embodiment: str | None = None,
+    lora_mode: str | None = None,
+    freeze_vision: bool = False,
+    freeze_action_projections: bool = False,
+) -> Path:
+    """将解析后的完整训练配置写入实验目录旁的 manifest JSON（--resume 时保留历史记录）。"""
+    path = manifest_path_for_train_config(train_cfg)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = _build_manifest_payload(
+        train_cfg,
+        embodiment=embodiment,
+        lora_mode=lora_mode,
+        freeze_vision=freeze_vision,
+        freeze_action_projections=freeze_action_projections,
+    )
+    if train_cfg.resume and path.is_file():
+        try:
+            prev = json.loads(path.read_text(encoding="utf-8"))
+            history = list(prev.pop("history", []))
+            history.append(prev)
+            payload["history"] = history
+        except Exception:
+            pass
+    path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+def write_exported_manifest(
+    export_dir: str | Path,
+    train_cfg,
+    *,
+    export_type: str,
+    embodiment: str | None = None,
+    source_checkpoint_dir: str | Path | None = None,
+    source_lora_mode: str | None = None,
+) -> Path:
+    """为 merge_lora_to_pytorch 导出的 Dense JAX / PyTorch 目录写入 manifest.json。"""
+    out = Path(export_dir).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    payload = _build_manifest_payload(
+        train_cfg,
+        embodiment=embodiment,
+        lora_mode=export_type,
+    )
+    payload["paligemma_variant"] = "gemma_2b"
+    payload["action_expert_variant"] = "gemma_300m"
+    payload["source_checkpoint_dir"] = str(source_checkpoint_dir) if source_checkpoint_dir is not None else None
+    payload["source_lora_mode"] = source_lora_mode
+    path = out / "manifest.json"
     path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
     return path
 
@@ -315,10 +380,10 @@ def validate_checkpoint_manifest(
     embodiment: str | None = None,
     allow_dense_variant_upgrade: bool = False,
 ) -> dict | None:
-    """服务端加载 checkpoint 前校验配置清单，防止 discrete_state_input 等参数错配静默生效。"""
+    """服务端/导出脚本加载 checkpoint 前校验配置清单，防止 discrete_state_input 等参数错配静默生效。"""
     mpath = manifest_path_for_checkpoint(checkpoint_dir)
-    if not mpath.is_file():
-        logging.warning("未找到配置清单 %s，按当前默认值加载（旧 checkpoint 兼容模式）。", mpath)
+    if mpath is None or not mpath.is_file():
+        logging.warning("未找到配置清单 (%s)，按当前默认值加载（旧 checkpoint 兼容模式）。", mpath or checkpoint_dir)
         return None
 
     manifest = json.loads(mpath.read_text(encoding="utf-8"))

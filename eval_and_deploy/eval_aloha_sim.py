@@ -101,6 +101,14 @@ def run_aloha_sim_eval(args) -> dict:
     )
 
     env = gymnasium.make(args.task, obs_type="pixels_agent_pos")
+    env_max_steps = getattr(getattr(env, "spec", None), "max_episode_steps", None)
+    effective_max_steps = min(args.max_steps, env_max_steps) if env_max_steps is not None else args.max_steps
+    logging.info(
+        "ALOHA-Sim 环境注册 max_episode_steps=%s, CLI --max-steps=%d, 实际生效每局上限=%d",
+        env_max_steps,
+        args.max_steps,
+        effective_max_steps,
+    )
     rng = np.random.default_rng(args.seed)
     max_rewards: list[float] = []
 
@@ -121,9 +129,13 @@ def run_aloha_sim_eval(args) -> dict:
         while not done and steps < args.max_steps:
             try:
                 raw_img = gym_obs["pixels"]["top"]
-                img = image_tools.convert_to_uint8(
-                    image_tools.resize_with_pad(raw_img, args.resize_size, args.resize_size)
-                )
+                if args.resize_size and args.resize_size > 0:
+                    img = image_tools.convert_to_uint8(
+                        image_tools.resize_with_pad(raw_img, args.resize_size, args.resize_size)
+                    )
+                else:
+                    # --resize-size 0 表示保持环境原始分辨率（例如 ACT 基线所需的 480x640 原图）
+                    img = image_tools.convert_to_uint8(raw_img)
                 replay_images.append(img)
 
                 if not action_plan:
@@ -193,6 +205,9 @@ def run_aloha_sim_eval(args) -> dict:
     ci_low, ci_high = compute_wilson_ci95(summary["total_successes"], summary["total_episodes"])
     reward_dist = summarize_reward_distribution(max_rewards)
     summary["obs_format"] = resolved_obs_format
+    summary["env_max_episode_steps"] = env_max_steps
+    summary["cli_max_steps"] = args.max_steps
+    summary["effective_max_steps"] = effective_max_steps
     summary["mean_max_reward"] = round(float(np.mean(max_rewards)), 3) if max_rewards else 0.0
     summary["max_rewards"] = max_rewards
     summary["success_rate_ci95_pct"] = [ci_low, ci_high]
@@ -228,9 +243,19 @@ def parse_args():
     )
     parser.add_argument("--prompt", default=None)
     parser.add_argument("--num-episodes", type=int, default=20)
-    parser.add_argument("--max-steps", type=int, default=400)
+    parser.add_argument(
+        "--max-steps",
+        type=int,
+        default=300,
+        help="每局步数上限（注：gym-aloha 注册 max_episode_steps=300，不覆盖环境 spec 时实际按 min(max_steps, 300) 截断）",
+    )
     parser.add_argument("--replan-steps", type=int, default=5)
-    parser.add_argument("--resize-size", type=int, default=224)
+    parser.add_argument(
+        "--resize-size",
+        type=int,
+        default=224,
+        help="输入图像缩放尺寸（默认 224；传 0 表示发送环境原始分辨率如 480x640，用于 ACT 基线校验）",
+    )
     parser.add_argument("--success-reward-threshold", type=float, default=4.0)
     parser.add_argument("--save-video-mode", choices=("all", "failures_only", "sample", "none"), default="sample")
     parser.add_argument("--output-dir", default="eval_outputs/aloha_sim")

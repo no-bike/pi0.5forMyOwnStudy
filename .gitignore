@@ -11,8 +11,8 @@ data/
 logs/
 *.log
 
-# 本地测试与编辑器配置（不上传）
-test/
+# 本地临时测试产物与编辑器配置（不上传；保留 test/check_norm_stats.py）
+test/norm_stats_*/
 .vscode/
 
 # 编辑器/系统

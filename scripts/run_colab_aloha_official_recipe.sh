@@ -88,13 +88,15 @@ SAVE_INTERVAL="${SAVE_INTERVAL:-2500}"
 EVAL_EPISODES="${EVAL_EPISODES:-50}"
 DENOISE_STEPS="${DENOISE_STEPS:-10}"
 REPLAN_STEPS="${REPLAN_STEPS:-10}"
-MAX_STEPS="${MAX_STEPS:-400}"
+MAX_STEPS="${MAX_STEPS:-300}"
 DISCRETE_STATE_INPUT="${DISCRETE_STATE_INPUT:-0}"
-STATE_TAG="st0"
 if [[ "${DISCRETE_STATE_INPUT}" == "1" ]]; then
-  STATE_TAG="st1"
+  DEFAULT_EXP_NAME="official_${TASK_MODE}_both_bs${BATCH_SIZE}_s${NUM_STEPS}_h50_fv_st1"
+else
+  # st0 保持与 2026-12-05 历史 checkpoint 一致的默认实验名，便于直接重评
+  DEFAULT_EXP_NAME="official_${TASK_MODE}_both_bs${BATCH_SIZE}_s${NUM_STEPS}_h50_fv"
 fi
-EXP_NAME="${EXP_NAME:-official_${TASK_MODE}_both_bs${BATCH_SIZE}_s${NUM_STEPS}_h50_fv_${STATE_TAG}}"
+EXP_NAME="${EXP_NAME:-${DEFAULT_EXP_NAME}}"
 
 echo "============================================================"
 echo "官方配方对齐重训与 50 局闭环评测启动"

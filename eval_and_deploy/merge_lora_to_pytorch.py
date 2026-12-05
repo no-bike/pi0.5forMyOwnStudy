@@ -28,7 +28,12 @@ if str(PROJECT_DIR) not in sys.path:
     sys.path.insert(0, str(PROJECT_DIR))
 
 import openpi.models.gemma as _gemma
-from train_config import LORA_MODES, build_train_config
+from train_config import (
+    LORA_MODES,
+    build_train_config,
+    validate_checkpoint_manifest,
+    write_exported_manifest,
+)
 
 
 def _unwrap_value(arr: Any) -> np.ndarray:
@@ -340,6 +345,11 @@ def parse_args():
     parser.add_argument("--lora-mode", choices=LORA_MODES, default="both", help="训练该 checkpoint 时使用的消融模式")
     parser.add_argument("--embodiment", default=None, help="可选：跨本体预设名或 JSON 路径（用于对齐 action_horizon）")
     parser.add_argument("--action-horizon", type=int, default=None, help="可选：显式覆盖 action_horizon")
+    parser.add_argument(
+        "--discrete-state-input",
+        action="store_true",
+        help="仅官方 ALOHA 预设生效：声明源 checkpoint 开启了离散关节状态输入（必须配合 --embodiment）",
+    )
     parser.add_argument("--output-jax-merged", default=None, help="可选：导出合并后的纯 Dense JAX checkpoint 目录")
     parser.add_argument("--output-pytorch", default=None, help="可选：导出合并后的 PyTorch safetensors 目录")
     parser.add_argument("--precision", choices=("float32", "bfloat16", "float16"), default="bfloat16")
@@ -353,13 +363,18 @@ def main():
     if not args.output_jax_merged and not args.output_pytorch:
         raise SystemExit("请至少指定 --output-jax-merged 或 --output-pytorch 之一。")
 
+    if args.discrete_state_input and args.embodiment is None:
+        raise ValueError("启用 --discrete-state-input 时必须同时指定 --embodiment，避免开关被静默忽略。")
+
     t0 = time.perf_counter()
     ckpt_dir = Path(args.checkpoint_dir).resolve()
     train_cfg = build_train_config(
         lora_mode=args.lora_mode,
         embodiment=args.embodiment,
         action_horizon=args.action_horizon,
+        discrete_state_input=True if args.discrete_state_input else None,
     )
+    validate_checkpoint_manifest(ckpt_dir, train_cfg, embodiment=args.embodiment)
     dense_model_cfg = replace(
         train_cfg.model,
         paligemma_variant="gemma_2b",
@@ -389,7 +404,15 @@ def main():
             Path(args.output_jax_merged),
             assets_source=assets_source if assets_source.exists() else None,
         )
-        print(f"已导出无损合并的 Dense JAX checkpoint -> {args.output_jax_merged}（耗时 {time.perf_counter() - t1:.1f}s）")
+        write_exported_manifest(
+            Path(args.output_jax_merged),
+            train_cfg,
+            export_type="merged_dense_jax",
+            embodiment=args.embodiment,
+            source_checkpoint_dir=ckpt_dir,
+            source_lora_mode=args.lora_mode,
+        )
+        print(f"已导出合并后的 Dense JAX checkpoint（含 manifest.json）-> {args.output_jax_merged}（耗时 {time.perf_counter() - t1:.1f}s）")
 
     if args.output_pytorch:
         t2 = time.perf_counter()
@@ -401,7 +424,15 @@ def main():
             assets_source=assets_source if assets_source.exists() else None,
             source_lora_mode=args.lora_mode,
         )
-        print(f"已导出无损合并的 PyTorch 模型 -> {args.output_pytorch}（耗时 {time.perf_counter() - t2:.1f}s）")
+        write_exported_manifest(
+            Path(args.output_pytorch),
+            train_cfg,
+            export_type="merged_pytorch",
+            embodiment=args.embodiment,
+            source_checkpoint_dir=ckpt_dir,
+            source_lora_mode=args.lora_mode,
+        )
+        print(f"已导出合并后的 PyTorch 模型（含 manifest.json）-> {args.output_pytorch}（耗时 {time.perf_counter() - t2:.1f}s）")
 
 
 if __name__ == "__main__":
