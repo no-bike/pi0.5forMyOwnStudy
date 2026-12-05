@@ -17,7 +17,13 @@ from openpi.policies import policy as _policy
 from openpi.policies import policy_config as _policy_config
 from openpi.serving import websocket_policy_server
 from openpi.training import config as _config
-from train_config import LORA_MODES, LoraMode, build_train_config, is_official_aloha_sim_embodiment
+from train_config import (
+    LORA_MODES,
+    LoraMode,
+    build_train_config,
+    is_official_aloha_sim_embodiment,
+    validate_checkpoint_manifest,
+)
 
 
 PRETRAINED_PRESETS: dict[str, tuple[str, str]] = {
@@ -35,7 +41,9 @@ def resolve_policy_config(
     embodiment: str | None = None,
     repo_id: str | None = None,
     action_horizon: int | None = None,
+    discrete_state_input: bool | None = None,
     pytorch_compile_mode: str | None = None,
+    validate_manifest: bool = True,
 ):
     """根据加载来源自动组装匹配的 TrainConfig（无需修改官方 openpi 注册表）。"""
     if pretrained is not None:
@@ -58,6 +66,7 @@ def resolve_policy_config(
                     embodiment=embodiment,
                     repo_id=repo_id,
                     action_horizon=action_horizon,
+                    discrete_state_input=discrete_state_input,
                 )
                 if embodiment is not None
                 else _config.get_config("pi05_libero")
@@ -76,6 +85,7 @@ def resolve_policy_config(
                 embodiment=embodiment,
                 repo_id=repo_id,
                 action_horizon=action_horizon,
+                discrete_state_input=discrete_state_input,
             )
 
     if action_horizon is not None and train_cfg.model.action_horizon != action_horizon:
@@ -84,6 +94,16 @@ def resolve_policy_config(
     if pytorch_compile_mode is not None:
         compile_val = None if pytorch_compile_mode == "none" else pytorch_compile_mode
         train_cfg = replace(train_cfg, model=replace(train_cfg.model, pytorch_compile_mode=compile_val))
+
+    if pretrained is None and validate_manifest:
+        ckpt_path = Path(target_dir)
+        allow_dense = (ckpt_path / "model.safetensors").exists() or is_merged_dense or lora_mode is None
+        validate_checkpoint_manifest(
+            ckpt_path,
+            train_cfg,
+            embodiment=embodiment,
+            allow_dense_variant_upgrade=allow_dense,
+        )
 
     return train_cfg, target_dir
 
@@ -97,6 +117,7 @@ def create_serving_policy(
     embodiment: str | None = None,
     repo_id: str | None = None,
     action_horizon: int | None = None,
+    discrete_state_input: bool | None = None,
     num_steps: int = 10,
     default_prompt: str | None = None,
     norm_stats_dir: str | None = None,
@@ -115,6 +136,7 @@ def create_serving_policy(
         embodiment=embodiment,
         repo_id=repo_id,
         action_horizon=action_horizon,
+        discrete_state_input=discrete_state_input,
         pytorch_compile_mode=pytorch_compile_mode,
     )
 
@@ -126,10 +148,12 @@ def create_serving_policy(
 
     sample_kwargs = {"num_steps": num_steps}
     logging.info(
-        "正在加载策略: dir=%s, paligemma=%s, action_expert=%s, num_steps=%d",
+        "正在加载策略: dir=%s, paligemma=%s, action_expert=%s, action_horizon=%d, discrete_state_input=%s, num_steps=%d",
         target_dir,
         train_cfg.model.paligemma_variant,
         train_cfg.model.action_expert_variant,
+        train_cfg.model.action_horizon,
+        getattr(train_cfg.model, "discrete_state_input", False),
         num_steps,
     )
     return _policy_config.create_trained_policy(
@@ -152,6 +176,11 @@ def parse_args():
     parser.add_argument("--embodiment", default=None, help="机器人本体预设名或 JSON 路径（默认 LIBERO）")
     parser.add_argument("--repo-id", default=None, help="覆盖数据集 repo_id")
     parser.add_argument("--action-horizon", type=int, default=None, help="覆盖 action_horizon")
+    parser.add_argument(
+        "--discrete-state-input",
+        action="store_true",
+        help="仅官方 ALOHA 预设生效：开启 π0.5 离散关节状态输入",
+    )
     parser.add_argument("--norm-stats-dir", default=None, help="可选：显式指定含 norm_stats.json 的目录（用于 pi05_base zero-shot）")
     parser.add_argument("--merged-dense", action="store_true", help="声明 checkpoint 为已合并 LoRA 的 Dense JAX 权重")
     parser.add_argument("--num-steps", type=int, default=10, help="Flow Matching 去噪步数（常用消融: 10 / 5 / 3 / 1）")
@@ -218,6 +247,7 @@ def main():
         embodiment=args.embodiment,
         repo_id=args.repo_id,
         action_horizon=args.action_horizon,
+        discrete_state_input=True if args.discrete_state_input else None,
         num_steps=args.num_steps,
         default_prompt=args.default_prompt,
         norm_stats_dir=args.norm_stats_dir,

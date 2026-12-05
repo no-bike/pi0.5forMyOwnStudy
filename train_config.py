@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import datetime, timezone
+import json
+import logging
 from pathlib import Path
+import subprocess
 from typing import Literal
 
 import flax.nnx as nnx
@@ -157,6 +161,7 @@ def build_train_config(
     embodiment: str | None = None,
     repo_id: str | None = None,
     action_horizon: int | None = None,
+    discrete_state_input: bool | None = None,
     data_config: config.DataConfigFactory | None = None,
     assets_base_dir: str | None = None,
     checkpoint_base_dir: str | None = None,
@@ -180,6 +185,8 @@ def build_train_config(
             )
             resolved_horizon = action_horizon if action_horizon is not None else int(preset["action_horizon"])
             model = replace(model, action_horizon=resolved_horizon)
+            if discrete_state_input is not None:
+                model = replace(model, discrete_state_input=bool(discrete_state_input))
             resolved_name = f"pi05_{embodiment}"
         else:
             from custom_embodiment.robot_spec import load_embodiment_spec
@@ -236,3 +243,108 @@ def build_train_config(
         checkpoint_base_dir=checkpoint_base_dir or str(PROJECT_DIR / "checkpoints"),
         resume=resume,
     )
+
+
+def _get_git_commit() -> str | None:
+    """获取当前项目仓库的短 git commit，不可得时返回 None。"""
+    try:
+        out = subprocess.check_output(
+            ["git", "-C", str(PROJECT_DIR), "rev-parse", "--short", "HEAD"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=3,
+        ).strip()
+        return out or None
+    except Exception:
+        return None
+
+
+def manifest_path_for_train_config(train_cfg) -> Path:
+    """返回训练配置清单文件路径：<checkpoint_base_dir>/<config.name>/<exp_name>.manifest.json。"""
+    return Path(train_cfg.checkpoint_base_dir) / train_cfg.name / f"{train_cfg.exp_name}.manifest.json"
+
+
+def manifest_path_for_checkpoint(checkpoint_dir: str | Path) -> Path:
+    """根据 checkpoint 步骤目录（.../<config_name>/<exp_name>/<step>）定位其实验 manifest 路径。"""
+    ckpt = Path(checkpoint_dir).resolve()
+    return ckpt.parent.parent / f"{ckpt.parent.name}.manifest.json"
+
+
+def write_train_manifest(
+    train_cfg,
+    *,
+    embodiment: str | None = None,
+    lora_mode: str | None = None,
+    freeze_vision: bool = False,
+    freeze_action_projections: bool = False,
+) -> Path:
+    """将解析后的完整训练配置写入实验目录旁的 manifest JSON（不被 --overwrite 清理）。"""
+    path = manifest_path_for_train_config(train_cfg)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "exp_name": train_cfg.exp_name,
+        "config_name": train_cfg.name,
+        "embodiment": embodiment,
+        "repo_id": getattr(train_cfg.data, "repo_id", None),
+        "lora_mode": lora_mode,
+        "freeze_vision": bool(freeze_vision),
+        "freeze_action_projections": bool(freeze_action_projections),
+        "discrete_state_input": bool(getattr(train_cfg.model, "discrete_state_input", False)),
+        "action_horizon": int(train_cfg.model.action_horizon),
+        "paligemma_variant": str(train_cfg.model.paligemma_variant),
+        "action_expert_variant": str(train_cfg.model.action_expert_variant),
+        "batch_size": int(train_cfg.batch_size),
+        "num_train_steps": int(train_cfg.num_train_steps),
+        "peak_lr": float(getattr(train_cfg.lr_schedule, "peak_lr", 0.0)),
+        "decay_lr": float(getattr(train_cfg.lr_schedule, "decay_lr", 0.0)),
+        "seed": int(train_cfg.seed),
+        "use_delta_joint_actions": getattr(train_cfg.data, "use_delta_joint_actions", None),
+        "adapt_to_pi": getattr(train_cfg.data, "adapt_to_pi", None),
+        "resume": bool(train_cfg.resume),
+        "started_at": datetime.now(timezone.utc).isoformat(),
+        "git_commit": _get_git_commit(),
+    }
+    path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+def validate_checkpoint_manifest(
+    checkpoint_dir: str | Path,
+    train_cfg,
+    *,
+    embodiment: str | None = None,
+    allow_dense_variant_upgrade: bool = False,
+) -> dict | None:
+    """服务端加载 checkpoint 前校验配置清单，防止 discrete_state_input 等参数错配静默生效。"""
+    mpath = manifest_path_for_checkpoint(checkpoint_dir)
+    if not mpath.is_file():
+        logging.warning("未找到配置清单 %s，按当前默认值加载（旧 checkpoint 兼容模式）。", mpath)
+        return None
+
+    manifest = json.loads(mpath.read_text(encoding="utf-8"))
+    current = {
+        "discrete_state_input": bool(getattr(train_cfg.model, "discrete_state_input", False)),
+        "action_horizon": int(train_cfg.model.action_horizon),
+        "paligemma_variant": str(train_cfg.model.paligemma_variant),
+        "action_expert_variant": str(train_cfg.model.action_expert_variant),
+        "embodiment": embodiment,
+        "repo_id": getattr(train_cfg.data, "repo_id", None),
+    }
+
+    keys_to_check = ["discrete_state_input", "action_horizon", "embodiment", "repo_id"]
+    if not allow_dense_variant_upgrade:
+        keys_to_check.extend(["paligemma_variant", "action_expert_variant"])
+
+    mismatches = []
+    for k in keys_to_check:
+        expected = manifest.get(k)
+        actual = current.get(k)
+        if expected is not None and expected != actual:
+            mismatches.append(f"{k}: manifest={expected!r}, 当前参数={actual!r}")
+
+    if mismatches:
+        raise ValueError(
+            f"Checkpoint 配置清单校验失败 ({mpath})，以下字段不一致：\n  - " + "\n  - ".join(mismatches)
+        )
+    logging.info("已通过配置清单校验: %s (discrete_state_input=%s)", mpath, current["discrete_state_input"])
+    return manifest

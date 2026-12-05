@@ -89,14 +89,19 @@ EVAL_EPISODES="${EVAL_EPISODES:-50}"
 DENOISE_STEPS="${DENOISE_STEPS:-10}"
 REPLAN_STEPS="${REPLAN_STEPS:-10}"
 MAX_STEPS="${MAX_STEPS:-400}"
-EXP_NAME="${EXP_NAME:-official_${TASK_MODE}_both_bs${BATCH_SIZE}_s${NUM_STEPS}_h50_fv}"
+DISCRETE_STATE_INPUT="${DISCRETE_STATE_INPUT:-0}"
+STATE_TAG="st0"
+if [[ "${DISCRETE_STATE_INPUT}" == "1" ]]; then
+  STATE_TAG="st1"
+fi
+EXP_NAME="${EXP_NAME:-official_${TASK_MODE}_both_bs${BATCH_SIZE}_s${NUM_STEPS}_h50_fv_${STATE_TAG}}"
 
 echo "============================================================"
 echo "官方配方对齐重训与 50 局闭环评测启动"
 echo "  GPU: ${GPU_NAME} (${GPU_MEM_MB} MiB)"
 echo "  任务: ${TASK_MODE} (${GYM_TASK} / ${REPO_ID})"
-echo "  配置: embodiment=${EMBODIMENT}, bs=${BATCH_SIZE}, steps=${NUM_STEPS}, horizon=50"
-echo "  评测: episodes=${EVAL_EPISODES}, replan=${REPLAN_STEPS}, denoise=${DENOISE_STEPS}"
+echo "  配置: embodiment=${EMBODIMENT}, bs=${BATCH_SIZE}, steps=${NUM_STEPS}, horizon=50, discrete_state_input=${DISCRETE_STATE_INPUT}"
+echo "  评测: episodes=${EVAL_EPISODES}, replan=${REPLAN_STEPS}, denoise=${DENOISE_STEPS}, max_steps=${MAX_STEPS}"
 echo "  实验名: ${EXP_NAME}"
 echo "============================================================"
 
@@ -201,6 +206,9 @@ else
     --assets-dir "${ASSETS_DIR}"
     --checkpoint-dir "${CKPT_DIR}"
   )
+  if [[ "${DISCRETE_STATE_INPUT}" == "1" ]]; then
+    TRAIN_ARGS+=(--discrete-state-input)
+  fi
   if [[ "${RESUME:-0}" == "1" ]]; then
     TRAIN_ARGS+=(--resume)
     echo "[Stage 2/3] 开启 --resume 从已有 checkpoint 续训: ${EXP_NAME}"
@@ -223,13 +231,14 @@ EXP_CKPT_ROOT="${CKPT_DIR}/pi05_${EMBODIMENT}/${EXP_NAME}"
 if [[ -n "${EVAL_STEPS:-}" ]]; then
   read -r -a STEP_LIST <<< "${EVAL_STEPS}"
 else
-  # 默认挑选最多 3 个关键里程碑（如 2500 / 5000 / 9999）形成清晰学习曲线
+  # 最多评测 4 个里程碑（如 2500 / 5000 / 7500 / 9999）形成完整对照学习曲线
   ALL_STEPS=($(ls -d "${EXP_CKPT_ROOT}/"[0-9]* 2>/dev/null | xargs -n1 basename | sort -n))
-  if (( ${#ALL_STEPS[@]} <= 3 )); then
+  if (( ${#ALL_STEPS[@]} <= 4 )); then
     STEP_LIST=("${ALL_STEPS[@]}")
   else
-    MID_IDX=$(( ${#ALL_STEPS[@]} / 2 ))
-    STEP_LIST=("${ALL_STEPS[0]}" "${ALL_STEPS[$MID_IDX]}" "${ALL_STEPS[$(( ${#ALL_STEPS[@]} - 1 ))]}")
+    MID1=$(( ${#ALL_STEPS[@]} / 3 ))
+    MID2=$(( 2 * ${#ALL_STEPS[@]} / 3 ))
+    STEP_LIST=("${ALL_STEPS[0]}" "${ALL_STEPS[$MID1]}" "${ALL_STEPS[$MID2]}" "${ALL_STEPS[$(( ${#ALL_STEPS[@]} - 1 ))]}")
   fi
 fi
 
@@ -245,12 +254,19 @@ for step in "${STEP_LIST[@]}"; do
   PORT=8015
   echo "--- 评测 checkpoint step=${step}: ${LABEL} ---"
 
-  "${PI05_PY}" eval_and_deploy/serve_lora_policy.py \
-    --checkpoint-dir "${CKPT_PATH}" \
-    --lora-mode both \
-    --embodiment "${EMBODIMENT}" \
-    --num-steps "${DENOISE_STEPS}" \
-    --port "${PORT}" > "${LOG_DIR}/srv_${LABEL}.log" 2>&1 &
+  SRV_ARGS=(
+    eval_and_deploy/serve_lora_policy.py
+    --checkpoint-dir "${CKPT_PATH}"
+    --lora-mode both
+    --embodiment "${EMBODIMENT}"
+    --num-steps "${DENOISE_STEPS}"
+    --port "${PORT}"
+  )
+  if [[ "${DISCRETE_STATE_INPUT}" == "1" ]]; then
+    SRV_ARGS+=(--discrete-state-input)
+  fi
+
+  "${PI05_PY}" "${SRV_ARGS[@]}" > "${LOG_DIR}/srv_${LABEL}.log" 2>&1 &
   SPID=$!
 
   if wait_for_port "${PORT}"; then

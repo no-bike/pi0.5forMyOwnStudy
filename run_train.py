@@ -8,7 +8,7 @@ from pathlib import Path
 import runpy
 
 from inspect_params import format_stats_markdown, inspect_train_config_params
-from train_config import LORA_MODES, build_train_config
+from train_config import LORA_MODES, build_train_config, write_train_manifest
 
 
 def parse_args():
@@ -21,6 +21,11 @@ def parse_args():
     )
     parser.add_argument("--repo-id", default=None, help="覆盖数据集 LeRobot repo_id")
     parser.add_argument("--action-horizon", type=int, default=None, help="覆盖动作序列长度 action_horizon")
+    parser.add_argument(
+        "--discrete-state-input",
+        action="store_true",
+        help="仅官方 ALOHA 预设生效：开启 π0.5 离散关节状态输入（将 14 维状态编码进提示词）",
+    )
     parser.add_argument("--lora-mode", choices=LORA_MODES, default="both", help="VLA 模块化消融模式")
     parser.add_argument("--freeze-vision", action="store_true", help="同时冻结 SigLIP 视觉编码器")
     parser.add_argument("--freeze-action-projections", action="store_true", help="冻结动作与时间步投影头")
@@ -72,6 +77,7 @@ def main():
         embodiment=args.embodiment,
         repo_id=args.repo_id,
         action_horizon=args.action_horizon,
+        discrete_state_input=True if args.discrete_state_input else None,
         assets_base_dir=args.assets_dir,
         checkpoint_base_dir=args.checkpoint_dir,
     )
@@ -84,6 +90,8 @@ def main():
     print(summary)
     print(
         f"训练超参: batch_size={train_config.batch_size}, steps={train_config.num_train_steps}, "
+        f"action_horizon={train_config.model.action_horizon}, "
+        f"discrete_state_input={train_config.model.discrete_state_input}, "
         f"lr={train_config.lr_schedule.peak_lr}->{train_config.lr_schedule.decay_lr} "
         f"(warmup={train_config.lr_schedule.warmup_steps}), log_interval={train_config.log_interval}, "
         f"save_interval={train_config.save_interval}, wandb={train_config.wandb_enabled}"
@@ -92,6 +100,15 @@ def main():
     if args.dry_run:
         logging.info("Dry-run 检查完成，未启动实际训练。")
         return
+
+    manifest_path = write_train_manifest(
+        train_config,
+        embodiment=args.embodiment,
+        lora_mode=args.lora_mode,
+        freeze_vision=args.freeze_vision,
+        freeze_action_projections=args.freeze_action_projections,
+    )
+    logging.info("已写入训练配置清单: %s", manifest_path)
 
     openpi_dir = Path(__file__).resolve().parent.parent / "openpi"
     train_script = openpi_dir / "scripts" / "train.py"

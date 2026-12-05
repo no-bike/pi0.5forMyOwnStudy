@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import sys
+import tempfile
 
 import numpy as np
 
@@ -18,7 +19,12 @@ from eval_and_deploy.eval_aloha_sim import (
 )
 from eval_and_deploy.serve_lora_policy import resolve_policy_config
 from eval_and_deploy.verify_aloha_eval_loop import verify_official_aloha_transforms
-from train_config import build_train_config, is_official_aloha_sim_embodiment
+from train_config import (
+    build_train_config,
+    is_official_aloha_sim_embodiment,
+    validate_checkpoint_manifest,
+    write_train_manifest,
+)
 
 
 def test_official_aloha_presets_and_roundtrip():
@@ -87,9 +93,88 @@ def test_action_horizon_override_and_custom_backward_compat():
     assert cfg_official.model.action_horizon == 50
 
 
+def test_discrete_state_input_switch_and_tokenizer():
+    # 1. 不传新参数时，官方预设的 discrete_state_input 仍为 False（默认行为完全不变）
+    cfg_default = build_train_config(embodiment="aloha_sim_transfer_cube")
+    assert cfg_default.model.discrete_state_input is False
+
+    # 2. 传 True 时为 True，且 ModelTransformFactory 生成的 TokenizePrompt 开启 discrete_state_input
+    cfg_st1 = build_train_config(embodiment="aloha_sim_transfer_cube", discrete_state_input=True)
+    assert cfg_st1.model.discrete_state_input is True
+    data_cfg = cfg_st1.data.create(cfg_st1.assets_dirs, cfg_st1.model)
+    tok_transforms = [t for t in data_cfg.model_transforms.inputs if type(t).__name__ == "TokenizePrompt"]
+    assert len(tok_transforms) == 1
+    assert tok_transforms[0].discrete_state_input is True
+
+    # 3. discrete_state_input=True 时缺少 state 应当抛 ValueError
+    try:
+        tok_transforms[0]({"prompt": "Transfer cube"})
+        raise AssertionError("discrete_state_input=True 且缺少 state 时应抛 ValueError")
+    except ValueError as exc:
+        assert "State is required" in str(exc)
+
+
+def test_manifest_write_and_validation():
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg_st1 = build_train_config(
+            exp_name="exp_tc_st1",
+            embodiment="aloha_sim_transfer_cube",
+            discrete_state_input=True,
+            batch_size=8,
+            num_train_steps=10000,
+            checkpoint_base_dir=tmp,
+        )
+        mpath = write_train_manifest(
+            cfg_st1,
+            embodiment="aloha_sim_transfer_cube",
+            lora_mode="both",
+            freeze_vision=True,
+        )
+        assert mpath.is_file()
+
+        ckpt_step = Path(tmp) / cfg_st1.name / cfg_st1.exp_name / "9999"
+        ckpt_step.mkdir(parents=True, exist_ok=True)
+
+        # 一致时校验通过
+        loaded = validate_checkpoint_manifest(ckpt_step, cfg_st1, embodiment="aloha_sim_transfer_cube")
+        assert loaded is not None and loaded["discrete_state_input"] is True
+
+        # 通过 resolve_policy_config 加载一致参数成功
+        resolved_cfg, _ = resolve_policy_config(
+            checkpoint_dir=str(ckpt_step),
+            lora_mode="both",
+            embodiment="aloha_sim_transfer_cube",
+            discrete_state_input=True,
+        )
+        assert resolved_cfg.model.discrete_state_input is True
+
+        # 不一致时（未传 discrete_state_input=True）必须报错拦截
+        try:
+            resolve_policy_config(
+                checkpoint_dir=str(ckpt_step),
+                lora_mode="both",
+                embodiment="aloha_sim_transfer_cube",
+            )
+            raise AssertionError("manifest 与当前参数不一致时必须抛 ValueError")
+        except ValueError as exc:
+            assert "discrete_state_input" in str(exc)
+
+        # 旧 checkpoint 没有 manifest 时不报错（仅告警放行）
+        legacy_step = Path(tmp) / cfg_st1.name / "legacy_exp_without_manifest" / "2500"
+        legacy_step.mkdir(parents=True, exist_ok=True)
+        legacy_cfg, _ = resolve_policy_config(
+            checkpoint_dir=str(legacy_step),
+            lora_mode="both",
+            embodiment="aloha_sim_transfer_cube",
+        )
+        assert legacy_cfg.model.discrete_state_input is False
+
+
 if __name__ == "__main__":
     test_official_aloha_presets_and_roundtrip()
     test_serve_config_and_obs_format_switch()
     test_wilson_ci_and_reward_distribution()
     test_action_horizon_override_and_custom_backward_compat()
-    print("官方对齐 ALOHA-Sim 配方、观测适配与置信区间全部测试通过！")
+    test_discrete_state_input_switch_and_tokenizer()
+    test_manifest_write_and_validation()
+    print("官方对齐 ALOHA-Sim 配方、状态输入开关、配置清单校验与置信区间全部测试通过！")
