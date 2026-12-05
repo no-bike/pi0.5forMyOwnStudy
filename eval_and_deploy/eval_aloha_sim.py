@@ -111,6 +111,7 @@ def run_aloha_sim_eval(args) -> dict:
     )
     rng = np.random.default_rng(args.seed)
     max_rewards: list[float] = []
+    episode_steps: list[int] = []
 
     for episode_idx in tqdm.tqdm(range(args.num_episodes), desc=f"ALOHA-Sim[{args.task}]"):
         ep_seed = int(rng.integers(0, 2**31 - 1))
@@ -171,6 +172,7 @@ def run_aloha_sim_eval(args) -> dict:
                 break
 
         max_rewards.append(max_reward)
+        episode_steps.append(steps)
         video_path_str = None
         save_vid = (
             args.save_video_mode == "all"
@@ -210,6 +212,7 @@ def run_aloha_sim_eval(args) -> dict:
     summary["effective_max_steps"] = effective_max_steps
     summary["mean_max_reward"] = round(float(np.mean(max_rewards)), 3) if max_rewards else 0.0
     summary["max_rewards"] = max_rewards
+    summary["episode_steps"] = episode_steps
     summary["success_rate_ci95_pct"] = [ci_low, ci_high]
     summary["reward_distribution"] = reward_dist
 

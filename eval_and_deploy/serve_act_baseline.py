@@ -76,10 +76,13 @@ def _load_act_policy_and_processors(pretrained: str, device: str):
                 f"检测到 LeRobot {ver_str} (>= 0.4.0)，但未能导入 make_pre_post_processors，无法保证动作反归一化正确。"
             )
         sig = inspect.signature(make_fn)
+        extra_kwargs: dict[str, Any] = {}
+        if "preprocessor_overrides" in sig.parameters:
+            extra_kwargs["preprocessor_overrides"] = {"device_processor": {"device": str(device)}}
         if "pretrained_path" in sig.parameters:
-            preprocessor, postprocessor = make_fn(policy.config, pretrained_path=pretrained)
+            preprocessor, postprocessor = make_fn(policy.config, pretrained_path=pretrained, **extra_kwargs)
         else:
-            preprocessor, postprocessor = make_fn(policy.config, pretrained)
+            preprocessor, postprocessor = make_fn(policy.config, pretrained, **extra_kwargs)
         mode = "v0.4+_external_processors"
     elif ver_tuple >= (0, 3, 2):
         # LeRobot 0.3.2–0.3.3：predict_action_chunk 内部已自带归一化与反归一化，外层严禁重复调用
@@ -141,7 +144,12 @@ class ActWebsocketAdapter:
 
         with torch.inference_mode():
             if self.mode == "v0.4+_external_processors":
-                proc_obs = self.preprocessor(batch)
+                # DataProcessorPipeline 含 AddBatchDimensionProcessorStep，直接传未扩维单帧张量
+                raw_obs = {
+                    "observation.state": torch.from_numpy(state_np),
+                    "observation.images.top": torch.from_numpy(img_float),
+                }
+                proc_obs = self.preprocessor(raw_obs)
                 chunk = self.policy.predict_action_chunk(proc_obs)
                 # 兼容 postprocessor 接受 Tensor 或 {"action": Tensor} 两种签名
                 try:
