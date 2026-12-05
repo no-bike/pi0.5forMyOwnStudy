@@ -7,6 +7,7 @@ import collections
 from dataclasses import asdict, dataclass
 import json
 import logging
+import math
 from pathlib import Path
 import sys
 import time
@@ -21,9 +22,54 @@ from eval_and_deploy.eval_libero import EpisodeRecord, EvalMetricsTracker
 
 
 TASK_DEFAULT_PROMPTS: dict[str, str] = {
-    "gym_aloha/AlohaInsertion-v0": "insert the peg into the socket",
-    "gym_aloha/AlohaTransferCube-v0": "transfer the cube from the right arm to the left arm",
+    "gym_aloha/AlohaInsertion-v0": "Insert the peg into the socket",
+    "gym_aloha/AlohaTransferCube-v0": "Transfer cube",
 }
+
+
+def compute_wilson_ci95(successes: int, total: int) -> tuple[float, float]:
+    """计算二项分布成功率的 95% Wilson 置信区间（返回百分比下界、上界）。"""
+    if total <= 0:
+        return (0.0, 0.0)
+    z = 1.959963984540054
+    p = successes / total
+    denom = 1.0 + (z * z) / total
+    center = (p + (z * z) / (2.0 * total)) / denom
+    half = (z * math.sqrt((p * (1.0 - p) + (z * z) / (4.0 * total)) / total)) / denom
+    low = max(0.0, center - half) * 100.0
+    high = min(1.0, center + half) * 100.0
+    return (round(low, 2), round(high, 2))
+
+
+def summarize_reward_distribution(max_rewards: list[float]) -> dict[str, int]:
+    """统计各阶段最高奖励（0/1/2/3/4）的局数分布。"""
+    dist = {str(k): 0 for k in range(5)}
+    for r in max_rewards:
+        key = str(int(round(r)))
+        dist[key] = dist.get(key, 0) + 1
+    return dist
+
+
+def build_aloha_policy_obs(
+    img_hwc: np.ndarray,
+    state: np.ndarray,
+    prompt: str,
+    *,
+    obs_format: str,
+) -> dict:
+    """按服务端期望格式封装 ALOHA 观测：official 使用 cam_high + CHW，custom 使用 base_0_rgb + HWC。"""
+    if obs_format == "aloha_official":
+        img_chw = np.transpose(img_hwc, (2, 0, 1))
+        return {
+            "images": {"cam_high": img_chw},
+            "state": np.asarray(state, dtype=np.float32),
+            "prompt": prompt,
+        }
+    return {
+        "images": {"base_0_rgb": img_hwc},
+        "state": np.asarray(state, dtype=np.float32),
+        "prompt": prompt,
+    }
 
 
 def run_aloha_sim_eval(args) -> dict:
@@ -41,6 +87,10 @@ def run_aloha_sim_eval(args) -> dict:
 
     client = _websocket_client_policy.WebsocketClientPolicy(args.host, args.port)
     metadata = client.get_server_metadata() or {}
+    resolved_obs_format = (
+        metadata.get("obs_format", "custom") if args.obs_format == "auto" else args.obs_format
+    )
+    logging.info("ALOHA-Sim 评测观测格式: %s (server metadata=%s)", resolved_obs_format, metadata)
     prompt = args.prompt or TASK_DEFAULT_PROMPTS.get(args.task, "perform bimanual manipulation")
 
     tracker = EvalMetricsTracker(
@@ -77,11 +127,12 @@ def run_aloha_sim_eval(args) -> dict:
                 replay_images.append(img)
 
                 if not action_plan:
-                    element = {
-                        "images": {"base_0_rgb": img},
-                        "state": np.asarray(gym_obs["agent_pos"], dtype=np.float32),
-                        "prompt": prompt,
-                    }
+                    element = build_aloha_policy_obs(
+                        img,
+                        gym_obs["agent_pos"],
+                        prompt,
+                        obs_format=resolved_obs_format,
+                    )
                     t0 = time.perf_counter()
                     response = client.infer(element)
                     ep_client_ms.append((time.perf_counter() - t0) * 1000.0)
@@ -139,15 +190,25 @@ def run_aloha_sim_eval(args) -> dict:
 
     env.close()
     summary = tracker.summarize()
+    ci_low, ci_high = compute_wilson_ci95(summary["total_successes"], summary["total_episodes"])
+    reward_dist = summarize_reward_distribution(max_rewards)
+    summary["obs_format"] = resolved_obs_format
     summary["mean_max_reward"] = round(float(np.mean(max_rewards)), 3) if max_rewards else 0.0
     summary["max_rewards"] = max_rewards
+    summary["success_rate_ci95_pct"] = [ci_low, ci_high]
+    summary["reward_distribution"] = reward_dist
 
     json_path, md_path = tracker.save_reports(out_dir)
-    # 将阶段奖励补充写入 JSON 与 Markdown
+    # 将阶段奖励、置信区间与分布补充写入 JSON 与 Markdown
     with open(json_path, "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=2, ensure_ascii=False)
     md_text = md_path.read_text(encoding="utf-8")
-    md_text += f"\n- **平均最高阶段奖励 (`mean_max_reward`, 满分 4.0)**：**{summary['mean_max_reward']:.3f}** | 各轮最高奖励：`{max_rewards}`\n"
+    md_text += (
+        f"\n- **95% Wilson 置信区间**：`[{ci_low:.2f}%, {ci_high:.2f}%]`（观测格式：`{resolved_obs_format}`）\n"
+        f"- **平均最高阶段奖励 (`mean_max_reward`, 满分 4.0)**：**{summary['mean_max_reward']:.3f}**\n"
+        f"- **阶段奖励分布 (`0/1/2/3/4`)**：`{reward_dist}`\n"
+        f"- **各轮最高奖励**：`{max_rewards}`\n"
+    )
     md_path.write_text(md_text, encoding="utf-8")
 
     logging.info("ALOHA-Sim 评测完成！报告: %s", md_path)
@@ -173,6 +234,12 @@ def parse_args():
     parser.add_argument("--success-reward-threshold", type=float, default=4.0)
     parser.add_argument("--save-video-mode", choices=("all", "failures_only", "sample", "none"), default="sample")
     parser.add_argument("--output-dir", default="eval_outputs/aloha_sim")
+    parser.add_argument(
+        "--obs-format",
+        choices=("auto", "aloha_official", "custom"),
+        default="auto",
+        help="发往策略服务的观测字典格式：auto 根据服务端 metadata 自动匹配",
+    )
     parser.add_argument("--seed", type=int, default=7)
     return parser.parse_args()
 

@@ -29,6 +29,26 @@ _MODE_VARIANTS: dict[LoraMode, tuple[str, str]] = {
 }
 
 
+# 官方 LeRobotAlohaDataConfig 对齐预设（绝对关节动作 + adapt_to_pi=True + action_horizon=50）
+OFFICIAL_ALOHA_SIM_PRESETS: dict[str, dict[str, object]] = {
+    "aloha_sim_transfer_cube": {
+        "repo_id": "lerobot/aloha_sim_transfer_cube_human",
+        "default_prompt": "Transfer cube",
+        "action_horizon": 50,
+    },
+    "aloha_sim_insertion": {
+        "repo_id": "lerobot/aloha_sim_insertion_human",
+        "default_prompt": "Insert the peg into the socket",
+        "action_horizon": 50,
+    },
+}
+
+
+def is_official_aloha_sim_embodiment(embodiment: str | None) -> bool:
+    """判断是否为对齐官方 pi0_aloha_sim 数据配方的预设。"""
+    return embodiment in OFFICIAL_ALOHA_SIM_PRESETS
+
+
 def build_lora_model_config(base_model, lora_mode: LoraMode = "both"):
     """根据消融模式返回对应的 Pi0Config 变体。"""
     if lora_mode not in _MODE_VARIANTS:
@@ -150,6 +170,17 @@ def build_train_config(
     if data_config is None and embodiment is not None:
         if embodiment == "libero_franka" and repo_id is None:
             resolved_data = base.data
+        elif embodiment in OFFICIAL_ALOHA_SIM_PRESETS:
+            preset = OFFICIAL_ALOHA_SIM_PRESETS[embodiment]
+            resolved_data = config.LeRobotAlohaDataConfig(
+                repo_id=repo_id or str(preset["repo_id"]),
+                default_prompt=str(preset["default_prompt"]),
+                use_delta_joint_actions=False,
+                adapt_to_pi=True,
+            )
+            resolved_horizon = action_horizon if action_horizon is not None else int(preset["action_horizon"])
+            model = replace(model, action_horizon=resolved_horizon)
+            resolved_name = f"pi05_{embodiment}"
         else:
             from custom_embodiment.robot_spec import load_embodiment_spec
             from custom_embodiment.transforms import build_embodiment_data_config

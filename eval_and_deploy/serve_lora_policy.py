@@ -17,7 +17,7 @@ from openpi.policies import policy as _policy
 from openpi.policies import policy_config as _policy_config
 from openpi.serving import websocket_policy_server
 from openpi.training import config as _config
-from train_config import LORA_MODES, LoraMode, build_train_config
+from train_config import LORA_MODES, LoraMode, build_train_config, is_official_aloha_sim_embodiment
 
 
 PRETRAINED_PRESETS: dict[str, tuple[str, str]] = {
@@ -179,6 +179,15 @@ def _warmup_policy_jit(policy: _policy.Policy, embodiment: str | None) -> None:
 
     if embodiment is None or embodiment == "libero_franka":
         sample = libero_policy.make_libero_example()
+    elif is_official_aloha_sim_embodiment(embodiment):
+        # 官方 LeRobotAlohaDataConfig 要求 images 使用 cam_high 且通道顺序为 [C, H, W]
+        sample = {
+            "state": np.zeros((14,), dtype=np.float32),
+            "images": {
+                "cam_high": np.zeros((3, 224, 224), dtype=np.uint8),
+            },
+            "prompt": "Transfer cube" if "transfer_cube" in embodiment else "Insert the peg into the socket",
+        }
     else:
         from custom_embodiment.robot_spec import load_embodiment_spec
 
@@ -222,13 +231,21 @@ def main():
     if args.record:
         policy = _policy.PolicyRecorder(policy, args.record_dir)
 
+    obs_format = "aloha_official" if is_official_aloha_sim_embodiment(args.embodiment) else "custom"
     hostname = socket.gethostname()
-    logging.info("策略服务启动在 %s:%d (host=%s, num_steps=%d)", args.host, args.port, hostname, args.num_steps)
+    logging.info(
+        "策略服务启动在 %s:%d (host=%s, num_steps=%d, obs_format=%s)",
+        args.host,
+        args.port,
+        hostname,
+        args.num_steps,
+        obs_format,
+    )
     server = websocket_policy_server.WebsocketPolicyServer(
         policy=policy,
         host=args.host,
         port=args.port,
-        metadata={**policy.metadata, "num_steps": args.num_steps},
+        metadata={**policy.metadata, "num_steps": args.num_steps, "obs_format": obs_format},
     )
     server.serve_forever()
 
