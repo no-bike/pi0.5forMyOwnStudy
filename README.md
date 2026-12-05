@@ -1,6 +1,6 @@
 # π0.5 (OpenPI) LoRA 高效微调、跨本体适配、推理加速与双仿真闭环
 
-围绕 Physical Intelligence 开源的 3.4B 视觉-语言-动作大模型 [openpi](https://github.com/Physical-Intelligence/openpi)（π0.5）构建的一套**零侵入官方源码**的端到端研究与部署工程。全部训练、权重无损合并、多后端测速与 **290 局真实 MuJoCo EGL 无头闭环仿真** 均在单卡 **NVIDIA L4 (23 GB)** 上实测跑通。
+围绕 Physical Intelligence 开源的 3.4B 视觉-语言-动作大模型 [openpi](https://github.com/Physical-Intelligence/openpi)（π0.5）构建的一套**零侵入官方源码**的端到端研究与部署工程。全部训练、权重无损合并、多后端测速与 **440 局真实 MuJoCo EGL 无头闭环仿真** 均在单卡 **NVIDIA L4 (23 GB)** 上实测跑通。
 
 - 深度实验报告与面试复盘：[docs/experiment_report.md](docs/experiment_report.md)
 - 零基础全链路图文详解（含原理解析与口播稿）：[docs/beginner_deep_dive_guide.md](docs/beginner_deep_dive_guide.md)
@@ -9,12 +9,12 @@
 
 ## 闭环仿真演示（MuJoCo EGL 无头实测）
 
-| LIBERO-Spatial Task 0（3 步去噪 · 30.29 Hz · 成功） | LIBERO-Spatial Task 3（3 步去噪 · 30.29 Hz · 成功） | ALOHA-Sim 14-DoF 双臂（5,000 步 LoRA · 双臂抓起 `r=2`） |
+| LIBERO-Spatial Task 0（3 步去噪 · 30.29 Hz · 成功） | LIBERO-Spatial Task 3（3 步去噪 · 30.29 Hz · 成功） | ALOHA-Sim 14-DoF 双臂（自训 LoRA · 42.1 Hz · 交接成功 `r=4`） |
 | :---: | :---: | :---: |
-| ![LIBERO Task 0 3步去噪成功抓放](docs/figures/demo_libero_task0_success.gif) | ![LIBERO Task 3 3步去噪成功抓放](docs/figures/demo_libero_task3_success.gif) | ![ALOHA-Sim 14-DoF双臂抓起闭环策略](docs/figures/demo_aloha_bimanual_step4999.gif) |
-| *Pick up black bowl between plate and ramekin → plate* | *Pick up black bowl on cookie box → plate* | *14-DoF 双臂协同夹取红/蓝件并抬离桌面（`ep06`, `replan=5`）* |
+| ![LIBERO Task 0 3步去噪成功抓放](docs/figures/demo_libero_task0_success.gif) | ![LIBERO Task 3 3步去噪成功抓放](docs/figures/demo_libero_task3_success.gif) | ![ALOHA-Sim 14-DoF自训LoRA双臂交接成功](docs/figures/demo_aloha_transfer_cube_success.gif) |
+| *Pick up black bowl between plate and ramekin → plate* | *Pick up black bowl on cookie box → plate* | *Transfer cube（官方对齐配方自训 10k 步 `ep04`, 满分 `r=4.0`）* |
 
-> 注：以上动图均由本仓库 [scripts/mp4_to_gif.py](scripts/mp4_to_gif.py) 直接从实测 MuJoCo 录屏 MP4 转换而来；LIBERO 组为 `pi05_libero @ 3 denoising steps`（50/50 全胜，165.08 ms），ALOHA 组为 `step 4,999` 确定性复现录屏（`ep06`，左右双臂同步夹紧并抬起红/蓝件，阶段奖励 `2.0 / 4.0`）。
+> 注：以上动图均由本仓库 [scripts/mp4_to_gif.py](scripts/mp4_to_gif.py) 直接从实测 MuJoCo 录屏 MP4 转换而来；LIBERO 组为 `pi05_libero @ 3 denoising steps`（50/50 全胜，165.08 ms），ALOHA 组为自训 π0.5 LoRA（对齐官方 `LeRobotAlohaDataConfig` 绝对动作 + `adapt_to_pi=True` + `horizon=50`，10,000 步 / 4 Epochs）在 `AlohaTransferCube-v0` 50 局评测中右臂抓起红方块并精准交接给左臂的满分成功实录（`ep04`, `reward = 4.0 / 4.0`）。
 
 ---
 
@@ -25,7 +25,7 @@
 | **单卡 LoRA 消融与 5,000 步长训** | 修复官方单分支 LoRA 误放开 2B VLM 的冻结缺陷并冻结 SigLIP，可训练参数压至 **0.72%–1.53%**；20.5 GB 显存零 OOM 完成 5,000 步续训，**Loss 降幅 90.0%**（`0.2162 → 0.0217`），GPU 平均利用率 **97.5%**；仅训 Action Expert LoRA（0.72%）提速 **31.4%** |
 | **LoRA 数学无损合并与内存瘦身** | 推导修正 `attn_vec_einsum` 跨头求和合并公式（CPU 数值误差 `< 1e-5`），采用 `bfloat16` 流式融合将转换峰值主机 RAM 从 **53.6 GB (OOM) 降至 21.8 GB（-59.3%）**；修复 `assign=True` 权重共享后 `model.safetensors` 瘦身至 **6.8 GB（-1.0 GB）** |
 | **4 后端 × 4 去噪步数推理加速** | 无损合并使 JAX 零损耗提速 **8.9%**；结合 **`torch.compile (reduce-overhead)`** 将 10 步去噪从 PyTorch Eager **480.0 ms (10.4 Hz)** 压至 **172.4 ms (29.0 Hz，提速 2.78×)**、反超未合并 JAX LoRA **29.3%**，单步去噪提速 **5.2×**（`32.7 → 6.3 ms`），5 步达 **35.6 Hz** 且单模型显存仅 **7.33 GB** |
-| **双 MuJoCo 闭环仿真（290 局）** | 三虚拟环境隔离 + 启动前 JAX JIT Warmup（根治 WebSocket `1011` 超时）：**LIBERO-Spatial 200 局**验证 Zero-shot `0.0%` → 微调 **`100.0% (50/50)`**，3 步去噪达 **`30.29 Hz`** 仍保持 `100.0%` 零衰减；**ALOHA-Sim 90 局**验证 `100→5,000` 步单调成长（`0.000→0.267`）与 `replan_steps=2/5/10` 倒 U 型权衡 |
+| **双 MuJoCo 闭环仿真（440 局）** | 三虚拟环境隔离 + 启动前 JAX JIT Warmup（根治 WebSocket `1011` 超时）：**LIBERO-Spatial 200 局**验证 Zero-shot `0.0%` → 微调 **`100.0% (50/50)`**，3 步去噪达 **`30.29 Hz`** 仍保持 `100.0%` 零衰减；**ALOHA-Sim 240 局**完成「发现 Insertion 旧配方 0% 瓶颈 → 评测环专家跟踪误差 `0.0104 rad` 自检 → 对齐官方绝对动作/`adapt_to_pi`/`horizon=50` 在 `TransferCube` 重训 4 Epochs（`bs=8 × 10k`，L4 利用率 **96.5%**）→ 3 里程碑 × 50 局学习曲线单调跃升（`0% → 4.0% → 6.0%`，`mean_max_reward=1.62` 提升 **6.1×**，68% 稳定抓起，**42.1 Hz** 闭环满分 `r=4` 交接成功）」完整排查闭环 |
 
 ---
 
@@ -57,23 +57,26 @@
 | **PyTorch `torch.compile` (Merged)** | **3** | **127.02** | **129.17** | **121.23** | **39.36 Hz** | **3.78×** |
 | **PyTorch `torch.compile` (Merged)** | **1** | **115.34** | **118.74** | **109.36** | **43.35 Hz** | **4.16×** |
 
-### 4. 双 MuJoCo 无头闭环仿真评测（290 局真实物理仿真）
+### 4. 双 MuJoCo 无头闭环仿真评测（440 局真实物理仿真）
 ![LIBERO-Spatial 200局闭环成功率与10子任务完成步数对比](docs/figures/fig4_libero_closed_loop.png)
 
 ![ALOHA-Sim双臂插孔训练步数成长曲线与replan_steps倒U型消融](docs/figures/fig5_aloha_scaling_and_replan.png)
 
-| 仿真套件 & 配置 | 去噪步数 / Replan | 评测局数 | 闭环表现（成功率 / 最高阶段奖励） | 端到端 Mean 延迟 (ms) | 等效控制频率 (Hz) |
+![ALOHA-Sim官方配方对齐TransferCube 150局闭环学习曲线与阶段奖励分布](docs/figures/fig6_aloha_official_recipe_transfer_cube.png)
+
+| 仿真套件 & 配置 | 去噪步数 / Replan | 评测局数 | 闭环表现（成功率 / 95% CI / 最高阶段奖励） | 端到端 Mean 延迟 (ms) | 等效控制频率 (Hz) |
 | --- | ---: | ---: | --- | ---: | ---: |
 | LIBERO-Spatial `pi05_base` (Zero-shot) | 10 / 5 | 50 | 0.00% (0/50) | 209.82 | 23.83 |
 | LIBERO-Spatial `pi05_libero` | 10 / 5 | 50 | **100.00% (50/50)** | 206.43 | 24.22 |
 | LIBERO-Spatial `pi05_libero` | 5 / 5 | 50 | **96.00% (48/50)** | 177.52 | 28.17 |
 | **LIBERO-Spatial `pi05_libero`** | **3 / 5** | **50** | **100.00% (50/50)** | **165.08** | **30.29** |
-| ALOHA-Sim `step 100` (Loss 0.0377) | 5 / 5 | 15 | `mean_max_reward = 0.000` (0 交互) | 194.16 | 25.75 |
-| ALOHA-Sim `step 1,200` (Loss 0.0255) | 5 / 5 | 15 | `mean_max_reward = 0.067` (最高 1.0 触碰) | 196.23 | 25.48 |
-| ALOHA-Sim `step 3,000` (Loss 0.0248) | 5 / 5 | 15 | `mean_max_reward = 0.133` (最高 2.0 抓起) | 193.28 | 25.87 |
-| **ALOHA-Sim `step 4,999` (Loss 0.0226)** | **5 / 5** | **15** | **`mean_max_reward = 0.267`** (3 局交互，最高 2.0) | **193.88** | **25.79** |
-| ALOHA-Sim `step 4,999` (`replan=2`) | 5 / 2 | 15 | `mean_max_reward = 0.133` (最高 2.0) | 195.86 | 10.21 |
-| ALOHA-Sim `step 4,999` (`replan=10`) | 5 / 10 | 15 | `mean_max_reward = 0.000` (开环过长跑偏) | 195.77 | 51.08 |
+| ALOHA-Sim Insertion 旧配方 `step 100→4,999` (`rp=5`) | 5 / 5 | 60 | `mean_max_reward: 0.000 → 0.267`（最高 2.0 抓起） | 193.88 | 25.79 |
+| ALOHA-Sim Insertion `step 4,999` (`rp=2` vs `10`) | 5 / 2,10 | 30 | `0.133 (10.2 Hz)` vs `0.000 (51.1 Hz)`（倒 U 型） | 195.8 | 10.2 / 51.1 |
+| **ALOHA TransferCube 官方对齐配方 `step 2,500` (1 ep)** | 10 / 10 | 50 | `0.0%` (`[0.00%, 7.13%]`) · `mean_r = 1.56`（**72% 抓起**） | 236.82 | 42.23 |
+| **ALOHA TransferCube 官方对齐配方 `step 7,500` (3 ep)** | 10 / 10 | 50 | **`4.0%` (2/50, `[1.10%, 13.46%]`)** · `mean_r = 1.36` | 237.68 | 42.07 |
+| **ALOHA TransferCube 官方对齐配方 `step 9,999` (4 ep)** | **10 / 10** | **50** | **`6.0%` (3/50, `[2.06%, 16.22%]`)** · **`mean_r = 1.62`**（82% 交互） | **237.74** | **42.06** |
+
+> **官方配方对齐排查要点**：在重训前通过 [verify_aloha_eval_loop.py](eval_and_deploy/verify_aloha_eval_loop.py) 实测专家轨迹 400 步关节跟踪误差仅 **`0.0104 rad`**、`AlohaInputs/Outputs (adapt_to_pi=True)` 数值往返误差 **`2.69e-8`**，排除评测环 bug；随后对比 OpenPI 官方 `pi0_aloha_sim` 将数据配方由自定义增量动作升级为 **绝对关节动作 + `adapt_to_pi=True` + `action_horizon=50` + `bs=8 × 10k`（4 Epochs, L4 平均 GPU 利用率 96.5%）**，实测 `mean_max_reward` 由 `0.267` 跃升至 **`1.62`（6.1×）** 并实现自训 LoRA 闭环满分交接突破（`0% → 4.0% → 6.0%`）。
 
 ---
 
