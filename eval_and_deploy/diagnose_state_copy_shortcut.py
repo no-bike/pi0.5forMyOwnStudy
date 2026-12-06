@@ -59,12 +59,14 @@ def resolve_arm_discrete_state(ckpt_dir: str, explicit_flag: bool | None) -> boo
     """优先使用显式覆盖，否则自动读取 checkpoint 对应的 manifest.json，缺省回退 False。"""
     if explicit_flag is not None:
         return explicit_flag
-    from train_config import load_checkpoint_manifest
+    from train_config import manifest_path_for_checkpoint
 
-    manifest = load_checkpoint_manifest(ckpt_dir)
-    if manifest is not None and "discrete_state_input" in manifest:
-        return bool(manifest["discrete_state_input"])
-    logging.warning("未在 %s 找到 manifest 的 discrete_state_input，按 False 处理。", ckpt_dir)
+    mpath = manifest_path_for_checkpoint(ckpt_dir)
+    if mpath is not None and mpath.is_file():
+        manifest = json.loads(mpath.read_text(encoding="utf-8"))
+        if "discrete_state_input" in manifest:
+            return bool(manifest["discrete_state_input"])
+    logging.warning("未在 %s 找到 manifest 的 discrete_state_input（路径=%s），按 False 处理。", ckpt_dir, mpath)
     return False
 
 
