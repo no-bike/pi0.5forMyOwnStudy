@@ -210,7 +210,7 @@
      - 成功率：**`37/50`（`74.00%`）**，95% Wilson CI **`[60.45%, 84.13%]`**（超过 ≥35/50 验收线，且区间覆盖模型卡 500 局 `83.0%` 参考值）；
      - 抓起率（`r≥2`）：**`46/50`（`92.0%`）**，`mean_max_reward = 3.400`，阶段分布 `0/1/2/3/4 = 0 / 4 / 9 / 0 / 37`；
      - 步数分布：37 局成功步数 `min=234, median=278.0, mean=275.2, max=299`；13 局失败 100% 撞满 300 步上限；CPU 客户端查询均值 `70.80 ms`（P95 `72.90 ms`）。
-     - **结论**：本仓库 `eval_aloha_sim.py` 与 WebSocket 通信评测环端到端可信。原始产物归档于 [results/aloha_baseline_act/eval_summary.json](../results/aloha_baseline_act/eval_summary.json)。
+     - **结论**：本仓库 `eval_aloha_sim.py` 与 WebSocket 通信评测环在 `AlohaTransferCube-v0` 任务上端到端可信（`AlohaInsertion-v0` 评测环未单独验证）。原始产物归档于 [results/aloha_baseline_act/eval_summary.json](../results/aloha_baseline_act/eval_summary.json)。
 
 ---
 
@@ -241,15 +241,23 @@
 
 *\*注：`P(r=4 | r≥2)` 为探索性事后（post-hoc）机制指标，用于诊断“抓起后能否完成空中交接”。`st0` 的 `s5000` checkpoint 未在本次会话补评，表格按实测如实留空。*
 
-#### (3) 严格统计检验与机制解读（遵循实验前预设判读规则）
-1. **主终点总成功率（按预设规则判读）**：
+#### (3) 严格统计检验与发现拆解（遵循实验前预设判读规则）
+1. **主终点总成功率（按预设规则判读，不显著）**：
    - `s9999`（`8/50` vs `3/50`）：同种子 `seed=7` 配对四格表为 `{both_ok: 1, only_st0: 2, only_st1: 7, both_fail: 40}`，双侧 Fisher 精确检验 **`p = 0.1997`**，配对精确 McNemar 检验 **`p = 0.1797`**；
    - `s7500`（`5/50` vs `2/50`）：配对表 `{both_ok: 0, only_st0: 2, only_st1: 5, both_fail: 43}`，Fisher **`p = 0.4360`**，McNemar **`p = 0.4531`**；
-   - **严谨结论**：严格按实验前预设规则（`st1` 落在 `5–11/50` 区间）：**在 4 Epochs 训练量下，开启离散状态输入观察到更高的成功率趋势（`16.0%` vs `6.0%`），但在每组 50 局下未达 `p < 0.05` 统计显著性**。
-2. **训练动力学与事后机制拆解**：
-   - **早期慢启动、后期反超**：`st1` 在 1–2 Epochs 时抓起率仅 `6%–8%`（显著慢于 `st0` 的 `72%`），合理假设是小参数 LoRA（52.15M）需要先学会在更长的离散状态文本条件（最长 69 tokens vs `st0` 4 tokens）下对齐视觉与本体特征；进入 3–4 Epochs 后 `st1` 抓起率快速爬升至 `30% → 52%`，同时总成功率反超至 `10% → 16%`。
-   - **抓起后交接效率差异（探索性事后指标）**：一旦右爪提离桌面（`r≥2`），`st1` 在 `s7500 / s9999` 的条件交接转化率分别达 **`33.3% (5/15)`** 与 **`30.8% (8/26)`**，高于 `st0` 的 `6.9% (2/29)` 与 `8.8% (3/34)`（双侧 Fisher `p = 0.0358` 与 `p = 0.0437`）。这提示本体感觉信息有助于双臂空中交接对准，但作为事后指标仍需在更大局数（如每组 150 局）或更长训练（续训至 8–16 Epochs；官方 `pi0_aloha_sim` 全参约 32 Epochs）中检验主终点是否显著。
-3. **超时截断诊断**：`st0` 与 `st1` 的全部失败局均 100% 撞满 `gym-aloha` 注册的 300 步上限（而示范轨迹为 400 帧；ACT 成功局中位数步数也已达 278 步，区间 234–299 步），说明 300 步窗口本身紧凑，策略动作偏慢或犹豫即会触发截断。查询延迟方面，`st1` 均值 `240.76 ms`（按 `replan=10` 折算动作供给速率 `41.53` 步/秒，阻塞式仿真，低于 50 Hz 控制频率），与 `st0`（`237.74 ms`）基本持平，符合“前缀张量同样定长 `[B, 200]`”的理论预期。
+   - **严谨结论**：严格按实验前预设规则（`st1` 落在 `5–11/50` 区间）：**在 4 Epochs 训练量下，开启离散状态输入观察到更高的成功率趋势（`16.0%` vs `6.0%`），但在每组 50 局下未达 `p < 0.05` 统计显著性**。后期（第 3–4 Epochs）`st1` 成功数更高但不显著，抓起率仍低于 `st0`（`30% / 52%` 对 `58% / 68%`）。
+2. **任务 C 中统计上最确定的发现：早期“起步慢”（`p ≈ 4×10⁻¹²`）及两个未验证候选解释**：
+   - **实测事实**：第 1 Epoch 时 `st1` 抓起率仅 **`6% (3/50)`**，而 `st0` 为 **`72% (36/50)`**（双侧 Fisher **`p ≈ 4×10⁻¹²`**）；`st1` 在前 2 Epochs 分别有 **`41/50`（82%）** 和 **`44/50`（88%）** 的局完全没有碰到方块（`r=0`），直到第 3–4 Epochs 抓起率才爬升至 `30% → 52%`，且第 4 Epoch 仍低于 `st0` 的 `68%`。
+   - **两个并列的候选解释（均未验证）**：
+     - **候选解释 A（保持不动捷径假说）**：本任务使用绝对关节动作，示范中下一帧关节角与当前关节角很接近；输入当前关节角后，训练早期损失最低的解可能是“照抄当前关节角（保持不动）”，与 `st1` 前 2 Epochs 八成以上局不碰方块的现象一致；而 `st0` 没有状态可抄，只能依靠视觉更早学会伸向方块。
+     - **候选解释 B（小参数 LoRA 适配离散状态文本条件滞后）**：合理假设是 52.15M LoRA 在含离散状态 token 的条件下需要更长收敛时间；但需要注意两个疑点——π0.5 底座预训练本身开启 `discrete_state_input=True`（`pi0_config.py:40-41`），模型并非从零学读状态，且两种配置的前缀张量同样是 200 定长（仅有效 token 从 4 变为最多 69）。
+   - **可检验方案**：从数据集抽取 100 帧，分别用 `st0` 与 `st1` 的 `step 2,500` checkpoint 推理，按动作标准差归一化计算三个距离：`|a_demo − s|`、`|a_pred − s|`、`|a_pred − a_demo|`。若 `st1` 的 `|a_pred − s|` 明显小于 `|a_demo − s|` 而 `st0` 无此现象，即支持候选解释 A。
+3. **待验证的探索性线索（条件交接比例，不作结论）**：
+   - 看完数据后观察到：在已经抓起方块（`r≥2`）的局中，最终完成交接（`r=4`）的比例在 `s7500` 为 `5/15 (33.3%)` 对 `2/29 (6.9%)`，在 `s9999` 为 `8/26 (30.8%)` 对 `3/34 (8.8%)`。
+   - **统计边界说明**：该指标为事后选取、在两个里程碑上检验未做多重校正，且条件在“是否抓起”这一处理之后的变量上（两组分母并非同一批局），因此**仅作为待验证线索，不能据此下“显著”或“印证”结论**。
+4. **超时截断诊断与下一步安排**：
+   - `st0` 与 `st1` 的全部失败局均 100% 撞满 `gym-aloha` 注册的 300 步上限（而示范轨迹为 400 帧；ACT 成功局中位数步数也已达 278 步，区间 234–299 步），说明 300 步窗口本身紧凑。查询延迟方面，`st1` 均值 `240.76 ms`（按 `replan=10` 折算动作供给速率 `41.53` 步/秒，阻塞式仿真，低于 50 Hz 控制频率），与 `st0`（`237.74 ms`）基本持平。
+   - 后续若投入算力推进任务 D，计划优先：① 补评 `st0 step 5,000`；② 将 `st0` 与 `st1` 的 `s9999` 均扩评至 150 局；③ 从 `st1 s9999` 续训至 8–16 Epochs（官方 `pi0_aloha_sim` 全参约 32 Epochs）——选择 `st1` 续训的理由是**它与官方 π0.5 配方一致且从第 2 Epoch 起持续上升，而非已证明其优于 `st0`**。
 
 全部原始逐局 JSON、清单与检验汇总见 [results/aloha_official_transfer_cube.json](../results/aloha_official_transfer_cube.json) 与 [results/aloha_official_transfer_cube_st1/](../results/aloha_official_transfer_cube_st1/)。
 
@@ -274,7 +282,7 @@
 | **11** | **LIBERO 依赖锁死 Python 3.8 + `torch 1.11`，与训练环境 `torch 2.7` 冲突** | 审查 `openpi/examples/libero/requirements.txt` 发现其针对 Py3.8 编译，强行混装会直接冲毁 `numpy<2` / `jax 0.5.3` / `torch 2.7` | 复刻官方 Client-Server 隔离思路，搭建 **三虚拟环境隔离**（`/content/pi05_venv` Py3.11、`/content/libero_venv` Py3.8、`/content/aloha_venv` Py3.11），通过本机 WebSocket 通信（客户端与模型计时差约 17 ms） |
 | **12** | **LIBERO 首次 import 卡死后台脚本 & MuJoCo 无显示器渲染失败** | `libero` 首次初始化会调用交互式 `input()` 询问数据路径；无显示器环境默认 GL 渲染报错 | 在 `setup_colab.sh` 中预写 `/tmp/libero/config.yaml` + `LIBERO_CONFIG_PATH=/tmp/libero`，并配置 NVIDIA EGL ICD JSON（`/usr/share/glvnd/egl_vendor.d/10_nvidia.json`）+ `MUJOCO_GL=egl` |
 | **13** | **WebSocket 闭环仿真首帧报 `1011 keepalive ping timeout`** | JAX 首次 `sample_actions` 触发 **37–47 秒同步 XLA JIT 编译**，阻塞了服务端事件循环，超过 `websockets` 默认 20 秒心跳超时 | 在 `serve_lora_policy.py` 开启端口监听前增加 `_warmup_policy_jit()` 用 1 条 dummy 样本预先完成编译，客户端连入后首帧延迟压至 ~0.17s，后续闭环使用同一预热机制 |
-| **14** | **继承 `pi05_libero` 导致 π0.5 在 ALOHA 绝对关节任务上静默丢弃 14 维本体感觉** | 逐行追查 `openpi/training/config.py:745`、`models/pi0.py:151-153` 与 `transforms.py:256-260`：继承 `pi05_libero` 带上 `discrete_state_input=False`，而 `pi05=True` 不建连续 `state_proj` token、关闭离散输入时 `TokenizePrompt` 又令 `state=None`，导致 `st0` 全程无关节位置输入，且 OpenPI 不保存训练配置极易在加载期静默错配 | 全链路（训练/服务/合并导出/测速）接通 `--discrete-state-input` 与 `manifest.json` 强校验（不匹配直接抛 `ValueError`）；在 `AlohaTransferCube` 上跑通 `st0 vs st1` 单变量 4-Epoch 对照，`s9999` 成功率 `3/50 → 8/50`（Fisher `p=0.1997`，50 局趋势未达显著），探索性条件交接转化率 `8.8% → 30.8%`（Fisher `p=0.0437`） |
+| **14** | **继承 `pi05_libero` 导致 π0.5 在 ALOHA 绝对关节任务上静默丢弃 14 维本体感觉** | 逐行追查 `openpi/training/config.py:745`、`models/pi0.py:151-153` 与 `transforms.py:256-260`：继承 `pi05_libero` 带上 `discrete_state_input=False`，而 `pi05=True` 不建连续 `state_proj` token、关闭离散输入时 `TokenizePrompt` 又令 `state=None`，导致 `st0` 全程无关节位置输入，且 OpenPI 不保存训练配置极易在加载期静默错配 | 全链路（训练/服务/合并导出/测速）接通 `--discrete-state-input` 与 `manifest.json` 强校验（不匹配直接抛 `ValueError`）；在 `AlohaTransferCube` 上跑通 `st0 vs st1` 单变量 4-Epoch 对照：`s9999` 成功率 `8/50` 对 `3/50`（McNemar `p=0.1797` 不显著），最确定发现是第 1 Epoch 抓起率 `6%` 对 `72%`（`p≈4×10⁻¹²`），抓起后交接比例 `8/26` 对 `3/34` 为待验证线索 |
 | **15** | **ACT 适配器跨版本静默跳过归一化 + `gym-aloha` 300 步截断口径失真** | 对照 LeRobot 上游多版本源码发现 `>=0.4.0` 已移除策略内 `normalize_inputs`/`unnormalize_outputs` 改由外置 `make_pre_post_processors()` 处理，初版 `hasattr` 分支会导致归一化空间数值直接下发；同时核对 `gym-aloha 0.1.0–0.1.5` 注册上限均为 300 步，原脚本记 `max_steps=400` 失真 | 按 `lerobot.__version__` 显式三分支重写 `serve_act_baseline.py` 并通过 10 帧示范对拍（`0.0438`）+ `lerobot-eval` 20 局（`13/20`）+ 适配器 50 局（`37/50 = 74.0%`）三步验证；`eval_aloha_sim.py` 默认上限改回 300 并在 JSON 落盘 `env_max_episode_steps` 与 `episode_steps` |
 
 ---
@@ -324,7 +332,7 @@
 > **基于 π0.5 (OpenPI) 的 VLA 高效 LoRA 微调、跨本体适配与多后端闭环仿真部署**（GitHub: `no-bike/pi0.5forMyOwnStudy`）
 > - **模块化 LoRA 微调与跨本体适配**：按参数路径重写冻结过滤器并支持冻结 SigLIP，在单卡 NVIDIA L4 上将可训练参数压至 0.72%–1.53%，完成 ALOHA 双臂 3 组模块消融与 5,000 步续训（GPU 平均利用率 97.5%）；构建声明式跨本体管线及官方 ALOHA 配方预设。
 > - **跨头 LoRA 合并与多后端推理加速**：推导修正 `attn_vec_einsum` 跨头求和合并公式（fp32 层级数值误差 `< 1e-5`），用 `bfloat16` 流式合并将转换峰值主机 RAM 从 53.6 GB（OOM）降至 21.8 GB 并修复权重共享瘦身至 6.8 GB；L4 上 10 步去噪下 `torch.compile` 将动作块查询从 PyTorch Eager 480.00 ms 降至 172.41 ms（2.78×），JAX 合并后查询耗时减少 8.2%。
-> - **双仿真闭环验证与状态输入源码排查（690 局）**：搭建三虚拟环境隔离 + 启动前 JIT 预热闭环服务，在 LIBERO-Spatial 缩减协议（10×5）上验证官方 `pi05_libero` 3 步与 10 步去噪均达 50/50；接入 LeRobot 官方 ACT 基线完成 10 帧对拍（`0.0438`）、自带 20 局交叉验证（`13/20`）与适配器 50 局验证（`37/50 = 74.0%`, 95% CI `[60.45%, 84.13%]`）证实 ALOHA 评测环可信；源码排查定位继承 `pi05_libero` 导致 `discrete_state_input=False` 静默丢弃 14 维本体感觉的问题，补齐训练清单强校验并完成 4-Epoch `st0 vs st1` 单变量对照（350 局，`s9999` 达 `8/50` vs `3/50`，Fisher `p=0.1997` 呈上升趋势；抓起后条件交接率 `30.8%` vs `8.8%`，Fisher `p=0.0437`）。
+> - **双仿真闭环验证与状态输入源码排查（690 局）**：搭建三虚拟环境隔离 + 启动前 JIT 预热闭环服务，在 LIBERO-Spatial 缩减协议（10×5）上验证官方 `pi05_libero` 3 步与 10 步去噪均达 50/50；接入 LeRobot 官方 ACT 基线完成 10 帧对拍（`0.0438`）、自带 20 局交叉验证（`13/20`）与适配器 50 局验证（`37/50 = 74.0%`, 95% CI `[60.45%, 84.13%]`）证实 `AlohaTransferCube-v0` 评测环可信；源码排查定位继承 `pi05_libero` 导致 `discrete_state_input=False` 静默丢弃 14 维本体感觉的问题，补齐训练清单强校验并完成 4-Epoch `st0 vs st1` 单变量对照（350 局，`s9999` `8/50` 对 `3/50`，McNemar `p=0.1797` 不显著；并发现加状态后第 1 Epoch 抓起率明显更慢：`6%` 对 `72%`，Fisher `p≈4×10⁻¹²`，提出“保持不动捷径”等可检验候选假说）。
 
 ---
 

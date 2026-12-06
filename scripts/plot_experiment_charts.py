@@ -344,34 +344,79 @@ def plot_fig6_aloha_official_transfer_cube():
     primary_key = "st1" if has_st1 else "st0"
     primary_ckpts = runs[primary_key]["checkpoints"]
 
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.6, 5.4))
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14.4, 5.8))
     fig.patch.set_facecolor("white")
 
-    # 左图：成功率（带 95% Wilson CI）对比 + ACT 模型卡 83.0% (500 局) 参考线
+    # 左图：成功率（带 95% Wilson CI）+ 抓起率（r>=2）对比 + ACT 模型卡 83.0% 参考线
     if has_st1:
         st0_ckpts = runs["st0"]["checkpoints"]
         st1_ckpts = runs["st1"]["checkpoints"]
         s0 = [c["epochs"] for c in st0_ckpts]
         y0 = [c["success_rate_pct"] for c in st0_ckpts]
+        g0 = [c["grasp_or_better_pct"] for c in st0_ckpts]
         e0 = np.vstack([
             [c["success_rate_pct"] - c["success_rate_ci95_pct"][0] for c in st0_ckpts],
             [c["success_rate_ci95_pct"][1] - c["success_rate_pct"] for c in st0_ckpts],
         ])
         s1 = [c["epochs"] for c in st1_ckpts]
         y1 = [c["success_rate_pct"] for c in st1_ckpts]
+        g1 = [c["grasp_or_better_pct"] for c in st1_ckpts]
         e1 = np.vstack([
             [c["success_rate_pct"] - c["success_rate_ci95_pct"][0] for c in st1_ckpts],
             [c["success_rate_ci95_pct"][1] - c["success_rate_pct"] for c in st1_ckpts],
         ])
-        ax1.errorbar(s0, y0, yerr=e0, fmt="-o", color="#64748B", lw=2.0, ms=6, capsize=4,
-                     label="st0: discrete_state_input=False (n=50/点)")
-        ax1.errorbar(s1, y1, yerr=e1, fmt="-s", color="#1D4ED8", lw=2.4, ms=7, capsize=5,
-                     label="st1: discrete_state_input=True (n=50/点)")
-        for x_v, y_v, c in zip(s1, y1, st1_ckpts):
-            ax1.text(x_v, c["success_rate_ci95_pct"][1] + 1.8, f"{y_v:.0f}%\n({c['total_successes']}/{c['total_episodes']})",
-                     ha="center", va="bottom", fontsize=8.8, fontweight="bold", color="#1E3A8A")
-        ax1.set_xlabel("训练量（Epoch，每 Epoch = 20,000 帧）")
-        ax1.set_title("A. 状态输入开关对照（st0 vs st1，带 95% Wilson CI）", fontsize=11.6, fontweight="bold", pad=10)
+
+        # st0 缺 Epoch 2：用细点线跨越缺口并显式标注，避免误解为连续实测
+        s0_arr, y0_arr, g0_arr = np.array(s0), np.array(y0), np.array(g0)
+        # 抓起率曲线（虚线/点划线）
+        ax1.plot(s0_arr, g0_arr, ":", color="#64748B", lw=1.4, alpha=0.65)
+        ax1.plot(s0_arr[s0_arr >= 3], g0_arr[s0_arr >= 3], "--o", color="#475569", lw=2.0, ms=6, mfc="white", mew=1.6,
+                 label="st0 抓起率 r≥2 (Epoch 2 未评)")
+        ax1.plot(s0_arr[s0_arr == 1], g0_arr[s0_arr == 1], "o", color="#475569", ms=6, mfc="white", mew=1.6)
+        ax1.plot(s1, g1, "-.^", color="#0284C7", lw=2.1, ms=6.5,
+                 label="st1 抓起率 r≥2 (n=50/点)")
+
+        # 成功率曲线（实线 + 95% Wilson CI；x 略微错开防误差棒重叠）
+        ax1.plot(s0_arr - 0.04, y0_arr, ":", color="#64748B", lw=1.3, alpha=0.65)
+        ax1.errorbar(s0_arr - 0.04, y0_arr, yerr=e0, fmt="o", color="#475569", lw=1.8, ms=5.8, capsize=3.5,
+                     label="st0 成功率 r=4 (带 95% CI)")
+        ax1.plot(s0_arr[s0_arr >= 3] - 0.04, y0_arr[s0_arr >= 3], "-", color="#475569", lw=1.9)
+
+        ax1.errorbar(np.array(s1) + 0.04, y1, yerr=e1, fmt="-s", color="#1D4ED8", lw=2.4, ms=6.5, capsize=4.5,
+                     label="st1 成功率 r=4 (带 95% CI)")
+
+        # 标出 st0 Epoch 2 缺失点（标注放在点线下方，避开 83% 参考线）
+        ax1.plot([2.0], [65.0], marker="x", color="#94A3B8", ms=7.5, mew=1.9)
+        ax1.annotate("st0 缺 Epoch 2\n(未补评)", xy=(2.0, 63.5), xytext=(2.0, 47.0),
+                     ha="center", va="top", fontsize=8.0, color="#475569",
+                     bbox=dict(boxstyle="round,pad=0.22", facecolor="white", edgecolor="#CBD5E1", alpha=0.92),
+                     arrowprops=dict(arrowstyle="->", color="#94A3B8", lw=1.1))
+
+        # 抓起率数值标注
+        for xv, gv in zip(s0, g0):
+            ax1.text(xv, gv + 3.2, f"{gv:.0f}%", ha="center", va="bottom", fontsize=8.4, color="#475569", fontweight="bold")
+        for xv, gv in zip(s1, g1):
+            if xv <= 2:
+                ax1.text(xv + 0.08, gv + 3.8, f"{gv:.0f}%", ha="left", va="bottom", fontsize=8.4, color="#0369A1", fontweight="bold")
+            else:
+                ax1.text(xv - 0.06, gv + 3.6, f"{gv:.0f}%", ha="center", va="bottom", fontsize=8.4, color="#0369A1", fontweight="bold")
+
+        # 成功率数值标注（略微右移避开误差棒顶部与抓起率曲线）
+        for xv, yv, c in zip(s1, y1, st1_ckpts):
+            if c["total_successes"] > 0:
+                ax1.text(xv + 0.14, c["success_rate_ci95_pct"][1] + 1.2,
+                         f"{yv:.0f}% ({c['total_successes']}/50)",
+                         ha="center", va="bottom", fontsize=8.3, fontweight="bold", color="#1E3A8A")
+        for xv, yv, c in zip(s0, y0, st0_ckpts):
+            if c["total_successes"] > 0:
+                ax1.text(xv - 0.14, yv - 4.8, f"st0:{yv:.0f}%",
+                         ha="center", va="top", fontsize=7.8, color="#475569")
+
+        ax1.set_xticks([1, 2, 3, 4])
+        ax1.set_xticklabels(["1 ep\n(2,500)", "2 ep\n(5,000)", "3 ep\n(7,500)", "4 ep\n(9,999)"], fontsize=9.5)
+        ax1.set_xlim(0.65, 4.45)
+        ax1.set_xlabel("训练量（Epoch / 步数，每 Epoch = 20,000 帧）")
+        ax1.set_title("A. 状态输入对照：成功率 (r=4) 与抓起率 (r≥2)", fontsize=11.3, fontweight="bold", pad=10)
     else:
         x = np.arange(len(primary_ckpts))
         labels = [f"{c['step']:,} 步\n({c['epochs']:.0f} Epoch)" for c in primary_ckpts]
@@ -388,11 +433,12 @@ def plot_fig6_aloha_official_transfer_cube():
         ax1.set_xticklabels(labels, fontsize=10)
         ax1.set_title("A. TransferCube 官方数据配方 50 局成功率（95% Wilson CI）", fontsize=11.4, fontweight="bold", pad=10)
 
-    ax1.axhline(ref_sr, color="#DC2626", ls="--", lw=1.6,
-                label=f"LeRobot ACT 基线: {ref_sr:.1f}% (500 局，据 HF 模型卡)")
-    ax1.set_ylim(0, 96)
-    ax1.set_ylabel("闭环成功率 (%)", fontsize=10.8, fontweight="bold")
-    ax1.legend(loc="center right", fontsize=8.4, framealpha=0.95)
+    ax1.axhline(ref_sr, color="#DC2626", ls="--", lw=1.5,
+                label=f"LeRobot ACT 参考: {ref_sr:.1f}% (500 局，HF 模型卡)")
+    ax1.set_ylim(-6, 108)
+    ax1.set_yticks([0, 20, 40, 60, 80, 100])
+    ax1.set_ylabel("比例 (%)（成功率 r=4 / 抓起率 r≥2）", fontsize=10.5, fontweight="bold")
+    ax1.legend(loc="upper center", ncol=2, fontsize=7.8, framealpha=0.95, columnspacing=0.9)
 
     # 右图：主实验各里程碑 50 局阶段奖励分布（0/1/2/3/4）
     xr = np.arange(len(primary_ckpts))
