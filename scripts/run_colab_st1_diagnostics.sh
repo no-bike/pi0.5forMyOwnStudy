@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Colab L4 一键诊断脚本（总计约 30-40 分钟，只读已有 st1 权重）：
-#   Diag 1 (~12-15 分钟)：st1 四个 checkpoint (2500 / 5000 / 7500 / 9999) 100 帧三距离纵向诊断
-#   Diag 2 (~20-25 分钟)：st1 s9999 500 步上限诊断（50 局，--override-env-max-steps，仅用于诊断不入主表）
+# Colab L4 一键诊断脚本（严格按 12 号文件第 4.1 & 4.2 节执行，总计约 30 分钟，只读已有 st1 权重）：
+#   Diag 1 (~15 分钟)：st1 四个 checkpoint (2500 / 5000 / 7500 / 9999) 动作块 (k=0,5,10,25,49) + 状态替换纵向诊断
+#   Diag 2 (~15 分钟)：st1 s9999 500 步上限诊断（50 局, seed=7, --max-steps 500 --env-max-episode-steps 500，记录 stage_reach_step）
 
 set -euo pipefail
 
 PROJECT_DIR="/content/work/pi0.5forMyOwnStudy"
 DRIVE_ROOT="${DRIVE_ROOT:-/content/drive/MyDrive/pi05_project}"
 ST1_ROOT="${DRIVE_ROOT}/checkpoints/pi05_aloha_sim_transfer_cube/official_transfer_cube_both_bs8_s10000_h50_fv_st1"
-OUT_DIR="${DRIVE_ROOT}/eval_outputs/aloha_st1_diagnostics"
+OUT_DIR="${DRIVE_ROOT}/eval_outputs/aloha_st1_diagnostics_v2"
 LOG_DIR="${OUT_DIR}/logs"
 mkdir -p "${OUT_DIR}" "${LOG_DIR}"
 
@@ -28,7 +28,7 @@ export MUJOCO_GL=egl
 export XLA_PYTHON_CLIENT_MEM_FRACTION=0.80
 
 echo "============================================================"
-echo "st1 纵向三距离 + 500 步上限诊断启动"
+echo "12 号文件 4.1 + 4.2 一键诊断启动"
 echo "  GPU: $(nvidia-smi --query-gpu=name,memory.total --format=csv,noheader | head -n 1)"
 echo "  ST1_ROOT: ${ST1_ROOT}"
 echo "  OUT_DIR : ${OUT_DIR}"
@@ -56,30 +56,29 @@ sys.exit(1)
 }
 
 # ============================================================
-# Diag 1: st1 四个 checkpoint (2500/5000/7500/9999) 100 帧三距离纵向诊断
+# Diag 1 (4.1): st1 四个 checkpoint 动作块 + 状态替换纵向诊断
 # ============================================================
-if [[ ! -f "${OUT_DIR}/p0_state_copy_diagnosis.json" ]]; then
-  echo ">>> [Diag 1/2] 启动 st1 四点 100 帧三距离纵向诊断..."
+if [[ ! -f "${OUT_DIR}/diag1_action_chunk_and_state_swap.json" ]]; then
+  echo ">>> [Diag 1/2] 启动 st1 四点动作块 (k=0,5,10,25,49) + 状态替换诊断..."
   "${PI05_PY}" eval_and_deploy/diagnose_state_copy_shortcut.py \
-    --checkpoints \
-      "st1_s2500::${ST1_ROOT}/2500::1" \
-      "st1_s5000::${ST1_ROOT}/5000::1" \
-      "st1_s7500::${ST1_ROOT}/7500::1" \
-      "st1_s9999::${ST1_ROOT}/9999::1" \
+    --arm "st1_s2500=${ST1_ROOT}/2500" \
+    --arm "st1_s5000=${ST1_ROOT}/5000" \
+    --arm "st1_s7500=${ST1_ROOT}/7500" \
+    --arm "st1_s9999=${ST1_ROOT}/9999" \
     --num-frames 100 \
     --num-steps 10 \
-    --output-dir "${OUT_DIR}" 2>&1 | tee "${LOG_DIR}/diag1_longitudinal.log"
+    --output-dir "${OUT_DIR}" 2>&1 | tee "${LOG_DIR}/diag1_action_chunk.log"
   sync
 else
-  echo "[跳过已完成] ${OUT_DIR}/p0_state_copy_diagnosis.json 已存在"
+  echo "[跳过已完成] ${OUT_DIR}/diag1_action_chunk_and_state_swap.json 已存在"
 fi
 
 # ============================================================
-# Diag 2: st1 s9999 500 步上限诊断（50 局, seed=7, --override-env-max-steps）
+# Diag 2 (4.2): st1 s9999 500 步上限诊断（50 局, seed=7, 标签带 cap500）
 # ============================================================
-LABEL500="diag_st1_s9999_max500_n50_seed7"
+LABEL500="diag_st1_s9999_cap500_n50_seed7"
 if [[ ! -f "${OUT_DIR}/${LABEL500}/eval_summary.json" ]]; then
-  echo ">>> [Diag 2/2] 启动 st1 s9999 500 步上限诊断 (50 局, seed=7)..."
+  echo ">>> [Diag 2/2] 启动 st1 s9999 500 步上限诊断 (50 局, seed=7, cap500)..."
   PORT=8019
   "${PI05_PY}" eval_and_deploy/serve_lora_policy.py \
     --checkpoint-dir "${ST1_ROOT}/9999" \
@@ -101,7 +100,7 @@ if [[ ! -f "${OUT_DIR}/${LABEL500}/eval_summary.json" ]]; then
       --prompt "Transfer cube" \
       --num-episodes 50 \
       --max-steps 500 \
-      --override-env-max-steps \
+      --env-max-episode-steps 500 \
       --replan-steps 10 \
       --save-video-mode none \
       --seed 7 \
@@ -121,4 +120,4 @@ else
 fi
 
 sync
-echo "ST1_DIAGNOSTICS_ALL_DONE" | tee -a "${OUT_DIR}/status.log"
+echo "ST1_DIAGNOSTICS_V2_ALL_DONE" | tee -a "${OUT_DIR}/status.log"

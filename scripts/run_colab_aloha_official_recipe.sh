@@ -216,9 +216,9 @@ else
     echo "[Stage 2/3] 开启 --resume 从已有 checkpoint 续训: ${EXP_NAME}"
   else
     EXISTING_CKPT_DIR="${CKPT_DIR}/pi05_${EMBODIMENT}/${EXP_NAME}"
-    if ls -d "${EXISTING_CKPT_DIR}/"[0-9]* >/dev/null 2>&1 && [[ "${ALLOW_OVERWRITE:-0}" != "1" ]]; then
+    if ls -d "${EXISTING_CKPT_DIR}/"[0-9]* >/dev/null 2>&1 && [[ "${FORCE_OVERWRITE:-0}" != "1" && "${ALLOW_OVERWRITE:-0}" != "1" ]]; then
       echo "[安全拦截] 检测到 ${EXISTING_CKPT_DIR} 已有训练好的权重，但未设置 RESUME=1！"
-      echo "  为防止误删权重，已拒绝 --overwrite。如需续训请加 RESUME=1；如确需清空重训请显式加 ALLOW_OVERWRITE=1。"
+      echo "  为防止误删权重，已拒绝 --overwrite。如需续训请加 RESUME=1；如确需清空重训请显式加 FORCE_OVERWRITE=1。"
       exit 43
     fi
     TRAIN_ARGS+=(--overwrite)

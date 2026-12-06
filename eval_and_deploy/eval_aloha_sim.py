@@ -100,27 +100,30 @@ def run_aloha_sim_eval(args) -> dict:
         num_steps_denoise=metadata.get("num_steps"),
     )
 
-    make_kwargs = {"obs_type": "pixels_agent_pos"}
-    if getattr(args, "override_env_max_steps", False):
-        make_kwargs["max_episode_steps"] = args.max_steps
+    env_override_steps = int(getattr(args, "env_max_episode_steps", 0) or 0)
+    if env_override_steps <= 0 and getattr(args, "override_env_max_steps", False):
+        env_override_steps = int(args.max_steps)
+
+    make_kwargs: dict = {"obs_type": "pixels_agent_pos"}
+    if env_override_steps > 0:
+        make_kwargs["max_episode_steps"] = env_override_steps
     env = gymnasium.make(args.task, **make_kwargs)
     env_max_steps = getattr(getattr(env, "spec", None), "max_episode_steps", None)
-    if getattr(args, "override_env_max_steps", False):
-        # gymnasium.make(..., max_episode_steps=N) 会在 TimeLimit wrapper 上生效，但 env.spec.max_episode_steps 仍可能保留注册值
+    if env_override_steps > 0:
         wrapper_max = getattr(env, "_max_episode_steps", None)
-        if wrapper_max is not None:
-            env_max_steps = int(wrapper_max)
+        env_max_steps = int(wrapper_max) if wrapper_max is not None else env_override_steps
     effective_max_steps = min(args.max_steps, env_max_steps) if env_max_steps is not None else args.max_steps
     logging.info(
-        "ALOHA-Sim 环境 max_episode_steps=%s (override=%s), CLI --max-steps=%d, 实际生效每局上限=%d",
+        "ALOHA-Sim 环境 max_episode_steps=%s (env_override=%d), CLI --max-steps=%d, 实际生效每局上限=%d",
         env_max_steps,
-        getattr(args, "override_env_max_steps", False),
+        env_override_steps,
         args.max_steps,
         effective_max_steps,
     )
     rng = np.random.default_rng(args.seed)
     max_rewards: list[float] = []
     episode_steps: list[int] = []
+    stage_reach_steps: list[dict[str, int]] = []
 
     for episode_idx in tqdm.tqdm(range(args.num_episodes), desc=f"ALOHA-Sim[{args.task}]"):
         ep_seed = int(rng.integers(0, 2**31 - 1))
@@ -131,6 +134,7 @@ def run_aloha_sim_eval(args) -> dict:
         max_reward = 0.0
         is_success = False
         steps = 0
+        ep_stage_reach: dict[str, int] = {"1": -1, "2": -1, "3": -1, "4": -1}
         replay_images = []
         ep_client_ms: list[float] = []
         ep_server_ms: list[float] = []
@@ -170,11 +174,17 @@ def run_aloha_sim_eval(args) -> dict:
 
                 action = np.asarray(action_plan.popleft(), dtype=np.float32)
                 gym_obs, reward, terminated, truncated, info = env.step(action)
-                max_reward = max(max_reward, float(reward))
+                steps += 1
+                r_val = float(reward)
+                max_reward = max(max_reward, r_val)
+                for st in (1, 2, 3, 4):
+                    if ep_stage_reach[str(st)] == -1 and r_val >= st:
+                        ep_stage_reach[str(st)] = steps
                 if bool(info.get("is_success", False)) or max_reward >= args.success_reward_threshold:
                     is_success = True
+                    if ep_stage_reach["4"] == -1:
+                        ep_stage_reach["4"] = steps
                 done = bool(terminated or truncated or is_success)
-                steps += 1
             except Exception as exc:
                 error_msg = str(exc)
                 logging.exception("ALOHA-Sim 评测异常: ep=%d", episode_idx)
@@ -182,6 +192,7 @@ def run_aloha_sim_eval(args) -> dict:
 
         max_rewards.append(max_reward)
         episode_steps.append(steps)
+        stage_reach_steps.append(ep_stage_reach)
         video_path_str = None
         save_vid = (
             args.save_video_mode == "all"
@@ -216,13 +227,17 @@ def run_aloha_sim_eval(args) -> dict:
     ci_low, ci_high = compute_wilson_ci95(summary["total_successes"], summary["total_episodes"])
     reward_dist = summarize_reward_distribution(max_rewards)
     summary["obs_format"] = resolved_obs_format
-    summary["override_env_max_steps"] = bool(getattr(args, "override_env_max_steps", False))
+    summary["env_max_episode_steps_override"] = env_override_steps
     summary["env_max_episode_steps"] = env_max_steps
     summary["cli_max_steps"] = args.max_steps
     summary["effective_max_steps"] = effective_max_steps
     summary["mean_max_reward"] = round(float(np.mean(max_rewards)), 3) if max_rewards else 0.0
     summary["max_rewards"] = max_rewards
     summary["episode_steps"] = episode_steps
+    summary["success_steps"] = [
+        st for st, r in zip(episode_steps, max_rewards) if r >= args.success_reward_threshold
+    ]
+    summary["stage_reach_step"] = stage_reach_steps
     summary["success_rate_ci95_pct"] = [ci_low, ci_high]
     summary["reward_distribution"] = reward_dist
 
@@ -260,12 +275,18 @@ def parse_args():
         "--max-steps",
         type=int,
         default=300,
-        help="每局步数上限（注：gym-aloha 注册 max_episode_steps=300；默认不覆盖环境上限，需配合 --override-env-max-steps 才可超过 300 步）",
+        help="每局步数上限（注：gym-aloha 注册 max_episode_steps=300；默认不覆盖环境上限，需配合 --env-max-episode-steps 才可超过 300 步）",
+    )
+    parser.add_argument(
+        "--env-max-episode-steps",
+        type=int,
+        default=0,
+        help="非 0 时传给 gymnasium.make(..., max_episode_steps=该值) 以覆盖环境默认 300 步上限（仅用于诊断，默认 0 不覆盖）",
     )
     parser.add_argument(
         "--override-env-max-steps",
         action="store_true",
-        help="显式将 --max-steps 传给 gymnasium.make(..., max_episode_steps=...) 以覆盖环境默认 300 步上限（仅用于超时诊断，不与标准 300 步口径并列）",
+        help="兼容别名：等价于 --env-max-episode-steps 等于 --max-steps",
     )
     parser.add_argument("--replan-steps", type=int, default=5)
     parser.add_argument(

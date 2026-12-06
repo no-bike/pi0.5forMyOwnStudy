@@ -1,11 +1,12 @@
-"""P0 诊断脚本：检验早期“起步慢”是否源于“照抄当前关节状态保持不动”捷径。
+"""动作块与状态替换纵向诊断脚本（严格按 12 号文件第 4.1 节实现）。
 
-支持单组多里程碑纵向诊断（如 st1 的 2500 / 5000 / 7500 / 9999）与双组横向对照（st0 vs st1）。
-在 lerobot/aloha_sim_transfer_cube_human 上均匀抽取 N 帧（默认 100 帧），
-按全量示范动作 14 维标准差归一化计算三个距离：
-  1. 示范第一动作到当前关节角距离：|a_demo - s| / std
-  2. 模型预测第一动作到当前关节角距离：|a_pred - s| / std
-  3. 模型预测第一动作到示范动作距离：|a_pred - a_demo| / std
+用于检验早期“起步慢”是否源于“照抄当前关节状态保持不动”捷径：
+  (a) 通用多臂输入：可重复传 --arm label=checkpoint_dir（自动读取 manifest 的 discrete_state_input，也可 label=dir=0/1 显式覆盖）；
+  (b) 取完整 50 步示范动作块（直接从 ds.hf_dataset["action"][t:t+50] 读取，过滤 frame_index > 350 及跨局样本）；
+  (c) 主指标为 12 个手臂关节（2 个夹爪单列，14 维合计仅作参考），对 k in {0, 5, 10, 25, 49} 报告：
+      D_demo(k), D_pred(k), E(k), motion_ratio(k)=D_pred(k)/D_demo(k), err_ratio(k)=E(k)/D_demo(k) 及 median/p25/p75；
+  (d) 状态循环移位替换实验（图像不变，第 i 帧输入状态换成第 (i+1)%N 帧的状态 s'），报告 follow_ratio(k)；
+  (e) 启动即打印 D_demo(k) 合理性核对表（与全量 20,000 帧统计基准对照）。
 """
 
 from __future__ import annotations
@@ -25,94 +26,124 @@ PROJECT_DIR = Path(__file__).resolve().parent.parent
 if str(PROJECT_DIR) not in sys.path:
     sys.path.insert(0, str(PROJECT_DIR))
 
+DEFAULT_K_LIST = (0, 5, 10, 25, 49)
+ARM_JOINT_IDX = [0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12]
+GRIPPER_IDX = [6, 13]
+ALL_IDX = list(range(14))
 
-def compute_three_distances(
-    state: np.ndarray,
-    a_demo: np.ndarray,
-    a_pred: np.ndarray,
-    action_std: np.ndarray,
-) -> dict[str, float]:
-    """计算单帧的归一化三距离（同时输出 14 维全量、12 维纯关节与原始弧度 MAE）。"""
-    s = np.asarray(state, dtype=np.float64).reshape(-1)
-    ad = np.asarray(a_demo, dtype=np.float64).reshape(-1)
-    ap = np.asarray(a_pred, dtype=np.float64).reshape(-1)
-    std = np.maximum(np.asarray(action_std, dtype=np.float64).reshape(-1), 1e-6)
-    if not (s.shape == ad.shape == ap.shape == std.shape):
-        raise ValueError(f"维度不一致: state={s.shape}, a_demo={ad.shape}, a_pred={ap.shape}, std={std.shape}")
+# 12 号文件第 2.2 节全量 20,000 帧基准（12 维手臂关节 D_demo(k) 均值）
+REFERENCE_D_DEMO_JOINTS12 = {0: 0.056, 5: 0.109, 10: 0.163, 25: 0.320, 49: 0.540}
 
-    joint_idx = [0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12] if s.shape[0] == 14 else list(range(s.shape[0]))
-    d_demo_s_vec = np.abs(ad - s) / std
-    d_pred_s_vec = np.abs(ap - s) / std
-    d_pred_demo_vec = np.abs(ap - ad) / std
 
+def parse_arm_spec(spec: str) -> tuple[str, str, bool | None]:
+    """解析 '--arm label=ckpt_dir' 或 '--arm label=ckpt_dir=0|1'。"""
+    if "=" not in spec:
+        raise ValueError(f"--arm 格式错误: {spec}，应为 label=checkpoint_dir（可选尾部 =0 或 =1）")
+    label, rest = spec.split("=", 1)
+    label = label.strip()
+    rest = rest.strip()
+    use_state: bool | None = None
+    if "=" in rest:
+        path_part, flag_part = rest.rsplit("=", 1)
+        fl = flag_part.strip().lower()
+        if fl in ("1", "true", "yes"):
+            use_state = True
+            rest = path_part.strip()
+        elif fl in ("0", "false", "no"):
+            use_state = False
+            rest = path_part.strip()
+    return label, rest, use_state
+
+
+def resolve_arm_discrete_state(ckpt_dir: str, explicit_flag: bool | None) -> bool:
+    """优先使用显式覆盖，否则自动读取 checkpoint 对应的 manifest.json，缺省回退 False。"""
+    if explicit_flag is not None:
+        return explicit_flag
+    from train_config import load_checkpoint_manifest
+
+    manifest = load_checkpoint_manifest(ckpt_dir)
+    if manifest is not None and "discrete_state_input" in manifest:
+        return bool(manifest["discrete_state_input"])
+    logging.warning("未在 %s 找到 manifest 的 discrete_state_input，按 False 处理。", ckpt_dir)
+    return False
+
+
+def _dist_stats(vals: np.ndarray) -> dict[str, float]:
     return {
-        "d_demo_s_14d": float(np.mean(d_demo_s_vec)),
-        "d_pred_s_14d": float(np.mean(d_pred_s_vec)),
-        "d_pred_demo_14d": float(np.mean(d_pred_demo_vec)),
-        "d_demo_s_joints12": float(np.mean(d_demo_s_vec[joint_idx])),
-        "d_pred_s_joints12": float(np.mean(d_pred_s_vec[joint_idx])),
-        "d_pred_demo_joints12": float(np.mean(d_pred_demo_vec[joint_idx])),
-        "raw_mae_demo_s_14d": float(np.mean(np.abs(ad - s))),
-        "raw_mae_pred_s_14d": float(np.mean(np.abs(ap - s))),
-        "raw_mae_pred_demo_14d": float(np.mean(np.abs(ap - ad))),
+        "mean": round(float(np.mean(vals)), 6),
+        "median": round(float(np.median(vals)), 6),
+        "p25": round(float(np.percentile(vals, 25)), 6),
+        "p75": round(float(np.percentile(vals, 75)), 6),
     }
 
 
-def summarize_distance_records(records: list[dict[str, Any]]) -> dict[str, Any]:
-    """对多帧三距离做均值、中位数、分位数与比例汇总。"""
-    if not records:
-        return {"count": 0}
-    keys = (
-        "d_demo_s_14d",
-        "d_pred_s_14d",
-        "d_pred_demo_14d",
-        "d_demo_s_joints12",
-        "d_pred_s_joints12",
-        "d_pred_demo_joints12",
-        "raw_mae_demo_s_14d",
-        "raw_mae_pred_s_14d",
-        "raw_mae_pred_demo_14d",
-    )
-    summary: dict[str, Any] = {"count": len(records)}
-    for k in keys:
-        vals = np.array([r[k] for r in records], dtype=np.float64)
-        summary[k] = {
-            "mean": round(float(np.mean(vals)), 6),
-            "median": round(float(np.median(vals)), 6),
-            "std": round(float(np.std(vals)), 6),
-            "p25": round(float(np.percentile(vals, 25)), 6),
-            "p75": round(float(np.percentile(vals, 75)), 6),
-        }
-    demo_mean = summary["d_demo_s_14d"]["mean"]
-    pred_mean = summary["d_pred_s_14d"]["mean"]
-    summary["ratio_pred_s_over_demo_s_14d"] = round(pred_mean / max(demo_mean, 1e-12), 4)
-    summary["ratio_pred_s_over_demo_s_joints12"] = round(
-        summary["d_pred_s_joints12"]["mean"] / max(summary["d_demo_s_joints12"]["mean"], 1e-12), 4
-    )
-    summary["frac_pred_closer_to_state_than_demo"] = round(
-        float(np.mean([r["d_pred_s_14d"] < r["d_demo_s_14d"] for r in records])), 4
-    )
-    return summary
+def compute_chunk_metrics(
+    states: np.ndarray,
+    demo_chunks: np.ndarray,
+    pred_chunks: np.ndarray,
+    action_std: np.ndarray,
+    k_list: tuple[int, ...] = DEFAULT_K_LIST,
+    swapped_states: np.ndarray | None = None,
+    swapped_pred_chunks: np.ndarray | None = None,
+) -> dict[str, Any]:
+    """按 12 维手臂关节（主指标）、2 维夹爪（单列）、14 维合计（参考）计算各 k 指标。
 
+    参数形状:
+      states: [N, 14]
+      demo_chunks: [N, H, 14]
+      pred_chunks: [N, H, 14]
+      action_std: [14]
+    """
+    std = np.maximum(np.asarray(action_std, dtype=np.float64).reshape(1, 14), 1e-6)
+    s = np.asarray(states, dtype=np.float64)
+    ad = np.asarray(demo_chunks, dtype=np.float64)
+    ap = np.asarray(pred_chunks, dtype=np.float64)
 
-def parse_checkpoint_spec(spec: str) -> tuple[str, str, bool]:
-    """解析 'label::path::state_flag' 或 'label:path:state_flag' 规格字符串。"""
-    sep = "::" if "::" in spec else ":"
-    parts = spec.rsplit(sep, 2)
-    if len(parts) != 3:
-        raise ValueError(f"checkpoint 规格格式错误: {spec}，应为 label::path::0_or_1")
-    label, ckpt_path, flag_str = parts[0].strip(), parts[1].strip(), parts[2].strip().lower()
-    if flag_str in ("1", "true", "yes"):
-        use_state = True
-    elif flag_str in ("0", "false", "no"):
-        use_state = False
-    else:
-        raise ValueError(f"state_flag 必须为 0/1/true/false，当前为: {flag_str}")
-    return label, ckpt_path, use_state
+    has_swap = swapped_states is not None and swapped_pred_chunks is not None
+    if has_swap:
+        s_sw = np.asarray(swapped_states, dtype=np.float64)
+        ap_sw = np.asarray(swapped_pred_chunks, dtype=np.float64)
+        ds_norm = np.abs(s_sw - s) / std  # [N, 14]
+
+    groups = {
+        "joints12": ARM_JOINT_IDX,
+        "grippers2": GRIPPER_IDX,
+        "all14": ALL_IDX,
+    }
+
+    out: dict[str, Any] = {"num_frames": int(s.shape[0]), "k_list": list(k_list)}
+    for gname, idx in groups.items():
+        g_res: dict[str, Any] = {}
+        for k in k_list:
+            d_demo = np.mean((np.abs(ad[:, k, :] - s) / std)[:, idx], axis=1)  # [N]
+            d_pred = np.mean((np.abs(ap[:, k, :] - s) / std)[:, idx], axis=1)  # [N]
+            e_pred = np.mean((np.abs(ap[:, k, :] - ad[:, k, :]) / std)[:, idx], axis=1)  # [N]
+
+            d_demo_mean = float(np.mean(d_demo))
+            d_pred_mean = float(np.mean(d_pred))
+            e_pred_mean = float(np.mean(e_pred))
+
+            entry: dict[str, Any] = {
+                "D_demo": _dist_stats(d_demo),
+                "D_pred": _dist_stats(d_pred),
+                "E": _dist_stats(e_pred),
+                "motion_ratio": round(d_pred_mean / max(d_demo_mean, 1e-12), 4),
+                "err_ratio": round(e_pred_mean / max(d_demo_mean, 1e-12), 4),
+                "motion_ratio_median": round(float(np.median(d_pred)) / max(float(np.median(d_demo)), 1e-12), 4),
+                "err_ratio_median": round(float(np.median(e_pred)) / max(float(np.median(d_demo)), 1e-12), 4),
+            }
+            if has_swap:
+                da_sw = np.mean((np.abs(ap_sw[:, k, :] - ap[:, k, :]) / std)[:, idx], axis=1)
+                ds_g = np.mean(ds_norm[:, idx], axis=1)
+                entry["follow_ratio"] = round(float(np.mean(da_sw)) / max(float(np.mean(ds_g)), 1e-12), 4)
+                entry["follow_da_mean"] = round(float(np.mean(da_sw)), 6)
+                entry["follow_ds_mean"] = round(float(np.mean(ds_g)), 6)
+            g_res[str(k)] = entry
+        out[gname] = g_res
+    return out
 
 
 def _to_chw_uint8_resized(img: Any, resize_size: int) -> np.ndarray:
-    """将 LeRobot 图像转为与 eval_aloha_sim.py (aloha_official) 完全一致的 uint8 [3, H, W]。"""
     from openpi_client import image_tools
 
     arr = img.detach().cpu().numpy() if hasattr(img, "detach") else np.asarray(img)
@@ -132,47 +163,59 @@ def _to_chw_uint8_resized(img: Any, resize_size: int) -> np.ndarray:
     return np.transpose(hwc, (2, 0, 1))
 
 
-def _load_dataset_samples(repo_id: str, num_frames: int, resize_size: int) -> tuple[list[dict[str, Any]], np.ndarray]:
-    """从 LeRobot 数据集均匀抽取 num_frames 帧，并用全量动作列计算 14 维标准差。"""
+def _col_to_numpy(col: Any) -> np.ndarray:
+    if hasattr(col, "detach"):
+        return col.detach().cpu().numpy()
+    return np.stack([np.asarray(x) for x in col], axis=0)
+
+
+def _load_valid_chunk_samples(
+    repo_id: str,
+    num_frames: int,
+    resize_size: int,
+    chunk_len: int = 50,
+    max_frame_index: int = 350,
+) -> tuple[list[dict[str, Any]], np.ndarray]:
+    """过滤 frame_index <= max_frame_index 且完整 50 步在同一局内的帧，均匀抽取 num_frames 帧。"""
     from lerobot.common.datasets.lerobot_dataset import LeRobotDataset
 
     logging.info("加载数据集: %s", repo_id)
     ds = LeRobotDataset(repo_id)
     total = len(ds)
-    logging.info("数据集总帧数: %d，正在计算全量动作 14 维标准差...", total)
-
-    # 兼容 datasets 返回 Tensor / list / numpy 的多种情况，避免解码全部 20,000 帧视频
-    raw_col = ds.hf_dataset["action"]
-    if hasattr(raw_col, "detach"):
-        all_actions = raw_col.detach().cpu().numpy().astype(np.float64)
-    else:
-        all_actions = np.stack([np.asarray(x, dtype=np.float64) for x in raw_col], axis=0)
+    all_actions = _col_to_numpy(ds.hf_dataset["action"]).astype(np.float64)
+    all_states = _col_to_numpy(ds.hf_dataset["observation.state"]).astype(np.float64)
+    ep_ids = _col_to_numpy(ds.hf_dataset["episode_index"]).reshape(-1).astype(np.int64)
+    fr_ids = _col_to_numpy(ds.hf_dataset["frame_index"]).reshape(-1).astype(np.int64)
     action_std = np.std(all_actions, axis=0)
-    logging.info("全量示范动作 14 维 std: %s", np.round(action_std, 4).tolist())
+    logging.info("全量 %d 帧动作 14 维 std: %s", total, np.round(action_std, 4).tolist())
 
-    indices = np.linspace(0, total - 1, num_frames, dtype=int).tolist()
+    valid_indices = [
+        t
+        for t in range(total - chunk_len + 1)
+        if fr_ids[t] <= max_frame_index and ep_ids[t] == ep_ids[t + chunk_len - 1]
+    ]
+    logging.info("满足 frame_index<=%d 且同局 %d 步完整的有效帧数: %d / %d", max_frame_index, chunk_len, len(valid_indices), total)
+    pick_pos = np.linspace(0, len(valid_indices) - 1, num_frames, dtype=int)
+    chosen = [valid_indices[int(p)] for p in pick_pos]
+
     samples: list[dict[str, Any]] = []
-    for idx in indices:
-        item = ds[int(idx)]
+    for t in chosen:
+        item = ds[int(t)]
         img_chw = _to_chw_uint8_resized(item["observation.images.top"], resize_size)
-        state = np.asarray(item["observation.state"], dtype=np.float32).reshape(-1)
-        action = np.asarray(item["action"], dtype=np.float32).reshape(-1)
-        ep_idx = int(item["episode_index"]) if "episode_index" in item else -1
-        fr_idx = int(item["frame_index"]) if "frame_index" in item else int(idx)
         samples.append(
             {
-                "dataset_idx": int(idx),
-                "episode_index": ep_idx,
-                "frame_index": fr_idx,
+                "dataset_idx": int(t),
+                "episode_index": int(ep_ids[t]),
+                "frame_index": int(fr_ids[t]),
                 "img_chw": img_chw,
-                "state": state,
-                "action": action,
+                "state": all_states[t].astype(np.float32),
+                "demo_chunk": all_actions[t : t + chunk_len].astype(np.float32),
             }
         )
     return samples, action_std
 
 
-def _eval_one_checkpoint(
+def _eval_one_arm(
     *,
     label: str,
     ckpt_dir: str,
@@ -182,8 +225,8 @@ def _eval_one_checkpoint(
     num_steps: int,
     samples: list[dict[str, Any]],
     action_std: np.ndarray,
+    k_list: tuple[int, ...],
 ) -> dict[str, Any]:
-    """加载单个 checkpoint，对全部抽样帧逐帧推理并统计三距离。"""
     from eval_and_deploy.serve_lora_policy import create_serving_policy
 
     t0 = time.perf_counter()
@@ -196,33 +239,28 @@ def _eval_one_checkpoint(
         num_steps=num_steps,
         default_prompt=prompt,
     )
+    _ = policy.infer(
+        {"images": {"cam_high": samples[0]["img_chw"]}, "state": samples[0]["state"], "prompt": prompt}
+    )
+    logging.info("[%s] 加载与 JIT warmup 完成 (%.1fs), discrete_state_input=%s", label, time.perf_counter() - t0, discrete_state_input)
 
-    # 先做一次 JIT warmup
-    warm_obs = {
-        "images": {"cam_high": samples[0]["img_chw"]},
-        "state": samples[0]["state"],
-        "prompt": prompt,
-    }
-    _ = policy.infer(warm_obs)
-    logging.info("[%s] 策略加载与 JIT warmup 完成 (%.1fs)", label, time.perf_counter() - t0)
+    n = len(samples)
+    states = np.stack([s["state"] for s in samples], axis=0)
+    demo_chunks = np.stack([s["demo_chunk"] for s in samples], axis=0)
+    swapped_states = np.roll(states, shift=-1, axis=0)
 
-    records: list[dict[str, Any]] = []
+    pred_chunks = np.zeros_like(demo_chunks, dtype=np.float64)
+    swapped_pred_chunks = np.zeros_like(demo_chunks, dtype=np.float64)
+
     for i, s in enumerate(samples):
-        obs = {
-            "images": {"cam_high": s["img_chw"]},
-            "state": s["state"],
-            "prompt": prompt,
-        }
-        out = policy.infer(obs)
-        actions = np.asarray(out["actions"], dtype=np.float64)
-        a_pred0 = actions[0] if actions.ndim == 2 else actions
-        m = compute_three_distances(s["state"], s["action"], a_pred0, action_std)
-        m["dataset_idx"] = s["dataset_idx"]
-        m["episode_index"] = s["episode_index"]
-        m["frame_index"] = s["frame_index"]
-        records.append(m)
-        if (i + 1) % 25 == 0 or i + 1 == len(samples):
-            logging.info("[%s] 进度 %d/%d", label, i + 1, len(samples))
+        out = policy.infer({"images": {"cam_high": s["img_chw"]}, "state": s["state"], "prompt": prompt})
+        pred_chunks[i] = np.asarray(out["actions"], dtype=np.float64)[: demo_chunks.shape[1]]
+
+        out_sw = policy.infer({"images": {"cam_high": s["img_chw"]}, "state": swapped_states[i], "prompt": prompt})
+        swapped_pred_chunks[i] = np.asarray(out_sw["actions"], dtype=np.float64)[: demo_chunks.shape[1]]
+
+        if (i + 1) % 25 == 0 or i + 1 == n:
+            logging.info("[%s] 正常+状态替换推理进度 %d/%d", label, i + 1, n)
 
     del policy
     gc.collect()
@@ -232,27 +270,31 @@ def _eval_one_checkpoint(
     except Exception:
         pass
 
-    active_records = [r for r in records if r["d_demo_s_14d"] > 0.05]
+    metrics = compute_chunk_metrics(
+        states=states,
+        demo_chunks=demo_chunks,
+        pred_chunks=pred_chunks,
+        action_std=action_std,
+        k_list=k_list,
+        swapped_states=swapped_states,
+        swapped_pred_chunks=swapped_pred_chunks,
+    )
     return {
         "label": label,
         "checkpoint_dir": ckpt_dir,
         "discrete_state_input": discrete_state_input,
-        "summary_all": summarize_distance_records(records),
-        "summary_active_demo_gt_0p05": summarize_distance_records(active_records),
-        "per_frame": records,
+        "metrics": metrics,
     }
 
 
 def main():
-    parser = argparse.ArgumentParser(description="P0 诊断：100 帧三距离检验（支持多 checkpoint 纵向与横向对照）")
+    parser = argparse.ArgumentParser(description="12 号文件 4.1 动作块与状态替换纵向诊断脚本")
     parser.add_argument(
-        "--checkpoints",
-        nargs="+",
-        default=None,
-        help="待诊断的 checkpoint 列表，每项格式为 label::path::state_flag(0或1)，例如 st1_s2500::/path/2500::1",
+        "--arm",
+        action="append",
+        required=True,
+        help="可重复传入：label=checkpoint_dir（自动读 manifest 的 discrete_state_input，也可 label=dir=0|1 显式覆盖）",
     )
-    parser.add_argument("--st0-ckpt", default=None, help="向后兼容：st0 checkpoint 路径")
-    parser.add_argument("--st1-ckpt", default=None, help="向后兼容：st1 checkpoint 路径")
     parser.add_argument("--repo-id", default="lerobot/aloha_sim_transfer_cube_human")
     parser.add_argument("--embodiment", default="aloha_sim_transfer_cube")
     parser.add_argument("--prompt", default="Transfer cube")
@@ -262,105 +304,132 @@ def main():
     parser.add_argument("--output-dir", required=True)
     args = parser.parse_args()
 
-    specs: list[tuple[str, str, bool]] = []
-    if args.checkpoints:
-        specs = [parse_checkpoint_spec(s) for s in args.checkpoints]
-    else:
-        if args.st0_ckpt:
-            specs.append(("st0_s2500", args.st0_ckpt, False))
-        if args.st1_ckpt:
-            specs.append(("st1_s2500", args.st1_ckpt, True))
-    if not specs:
-        raise ValueError("请至少通过 --checkpoints 或 --st0-ckpt/--st1-ckpt 指定一个 checkpoint。")
-
     out_dir = Path(args.output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    samples, action_std = _load_dataset_samples(args.repo_id, args.num_frames, args.resize_size)
-    eval_results: list[dict[str, Any]] = []
-    for label, ckpt_path, use_state in specs:
-        res = _eval_one_checkpoint(
-            label=label,
-            ckpt_dir=ckpt_path,
-            discrete_state_input=use_state,
-            embodiment=args.embodiment,
-            prompt=args.prompt,
-            num_steps=args.num_steps,
-            samples=samples,
-            action_std=action_std,
+    arms = []
+    for raw in args.arm:
+        label, ckpt_dir, explicit = parse_arm_spec(raw)
+        use_state = resolve_arm_discrete_state(ckpt_dir, explicit)
+        arms.append((label, ckpt_dir, use_state))
+
+    samples, action_std = _load_valid_chunk_samples(args.repo_id, args.num_frames, args.resize_size)
+
+    # (e) 合理性检查：核对抽样 D_demo(k) 与 12 号文件 2.2 节基准表
+    states = np.stack([s["state"] for s in samples], axis=0)
+    demo_chunks = np.stack([s["demo_chunk"] for s in samples], axis=0)
+    sanity = compute_chunk_metrics(states, demo_chunks, demo_chunks, action_std, DEFAULT_K_LIST)
+    logging.info("=== D_demo(k) 合理性核对（12 维手臂关节均值 vs 12号文件全量基准）===")
+    sanity_check: dict[str, Any] = {}
+    for k in DEFAULT_K_LIST:
+        got = sanity["joints12"][str(k)]["D_demo"]["mean"]
+        ref = REFERENCE_D_DEMO_JOINTS12[k]
+        sanity_check[str(k)] = {"sampled_mean": got, "ref_full20k_mean": ref, "diff": round(got - ref, 4)}
+        logging.info("  k=%2d: sampled=%.4f | ref_20k=%.4f | diff=%+.4f", k, got, ref, got - ref)
+
+    arm_results = []
+    for label, ckpt_dir, use_state in arms:
+        arm_results.append(
+            _eval_one_arm(
+                label=label,
+                ckpt_dir=ckpt_dir,
+                discrete_state_input=use_state,
+                embodiment=args.embodiment,
+                prompt=args.prompt,
+                num_steps=args.num_steps,
+                samples=samples,
+                action_std=action_std,
+                k_list=DEFAULT_K_LIST,
+            )
         )
-        eval_results.append(res)
 
-    # 若有多个 checkpoint，比较首尾两点的 d_pred_s_14d 与 d_pred_demo_14d
-    paired_first_vs_last: dict[str, Any] | None = None
-    if len(eval_results) >= 2:
-        first, last = eval_results[0], eval_results[-1]
-        p_first = np.array([r["d_pred_s_14d"] for r in first["per_frame"]], dtype=np.float64)
-        p_last = np.array([r["d_pred_s_14d"] for r in last["per_frame"]], dtype=np.float64)
-        e_first = np.array([r["d_pred_demo_14d"] for r in first["per_frame"]], dtype=np.float64)
-        e_last = np.array([r["d_pred_demo_14d"] for r in last["per_frame"]], dtype=np.float64)
-        wilcoxon_p_s = None
-        wilcoxon_p_demo = None
-        try:
-            from scipy.stats import wilcoxon
-            wilcoxon_p_s = float(wilcoxon(p_first, p_last).pvalue)
-            wilcoxon_p_demo = float(wilcoxon(e_first, e_last).pvalue)
-        except Exception:
-            pass
-        paired_first_vs_last = {
-            "first_label": first["label"],
-            "last_label": last["label"],
-            "frac_first_closer_to_state_than_last": round(float(np.mean(p_first < p_last)), 4),
-            "mean_diff_d_pred_s_first_minus_last": round(float(np.mean(p_first - p_last)), 6),
-            "wilcoxon_d_pred_s_p": wilcoxon_p_s,
-            "mean_diff_d_pred_demo_first_minus_last": round(float(np.mean(e_first - e_last)), 6),
-            "wilcoxon_d_pred_demo_p": wilcoxon_p_demo,
-        }
-
-    result = {
+    payload = {
         "repo_id": args.repo_id,
         "num_frames": args.num_frames,
+        "max_frame_index": 350,
+        "chunk_len": 50,
         "resize_size": args.resize_size,
         "num_steps": args.num_steps,
         "action_std_14d": [round(float(x), 6) for x in action_std],
-        "checkpoints": eval_results,
-        "paired_first_vs_last": paired_first_vs_last,
+        "sampled_frames": [
+            {"dataset_idx": s["dataset_idx"], "episode_index": s["episode_index"], "frame_index": s["frame_index"]}
+            for s in samples
+        ],
+        "sanity_check_d_demo_joints12": sanity_check,
+        "arms": arm_results,
     }
+    json_path = out_dir / "diag1_action_chunk_and_state_swap.json"
+    json_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
 
-    json_path = out_dir / "p0_state_copy_diagnosis.json"
-    json_path.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
-
-    rows = [
-        f"# P0 诊断报告：100 帧三距离纵向检验",
+    # 生成 Markdown 摘要报告（突出 12 维手臂关节 k=10 主指标及全 k 表）
+    lines = [
+        "# 动作块与状态替换纵向诊断报告（12 号文件 4.1）",
         "",
-        f"- 数据集：`{args.repo_id}`（均匀抽取 `{args.num_frames}` 帧，按全量示范动作 14 维 std 归一化）",
+        f"- 数据集：`{args.repo_id}`（过滤 `frame_index <= 350` 且 50 步同局，均匀抽取 `{args.num_frames}` 帧）",
+        "- 主指标：**12 个手臂关节**（按全量 20,000 帧动作 std 归一化），核心观测点 **`k = 10`**（闭环执行长度）",
         "",
-        "| Checkpoint | `state` | `|a_demo-s|/std` (均/中) | `|a_pred-s|/std` (均/中) | `|a_pred-a_demo|/std` (均/中) | 比值 `pred_s/demo_s` | `pred_s < demo_s` 占比 |",
-        "| --- | :---: | ---: | ---: | ---: | ---: | ---: |",
+        "## 1. D_demo(k) 合理性核对（12 维手臂关节均值）",
+        "",
+        "| k | 抽样 100 帧均值 | 全量 20,000 帧基准 (12号表) | 差值 |",
+        "| ---: | ---: | ---: | ---: |",
     ]
-    for r in eval_results:
-        s = r["summary_all"]
-        rows.append(
+    for k in DEFAULT_K_LIST:
+        sc = sanity_check[str(k)]
+        lines.append(f"| {k} | {sc['sampled_mean']:.4f} | {sc['ref_full20k_mean']:.4f} | {sc['diff']:+.4f} |")
+
+    lines += [
+        "",
+        "## 2. 主指标总表（12 维手臂关节，`k = 10` 核心对照）",
+        "",
+        "| Arm | `state` | `D_demo(10)` 均/中 [p25,p75] | `D_pred(10)` 均/中 [p25,p75] | `E(10)` 均/中 | `motion_ratio(10)` | `err_ratio(10)` | `follow_ratio(10)` |",
+        "| --- | :---: | :---: | :---: | :---: | ---: | ---: | ---: |",
+    ]
+    for r in arm_results:
+        m = r["metrics"]["joints12"]["10"]
+        dd, dp, ee = m["D_demo"], m["D_pred"], m["E"]
+        lines.append(
             f"| `{r['label']}` | `{r['discrete_state_input']}` | "
-            f"{s['d_demo_s_14d']['mean']:.4f} / {s['d_demo_s_14d']['median']:.4f} | "
-            f"{s['d_pred_s_14d']['mean']:.4f} / {s['d_pred_s_14d']['median']:.4f} | "
-            f"{s['d_pred_demo_14d']['mean']:.4f} / {s['d_pred_demo_14d']['median']:.4f} | "
-            f"{s['ratio_pred_s_over_demo_s_14d']:.4f} | "
-            f"{s['frac_pred_closer_to_state_than_demo']*100:.1f}% |"
+            f"{dd['mean']:.3f}/{dd['median']:.3f} [{dd['p25']:.3f},{dd['p75']:.3f}] | "
+            f"{dp['mean']:.3f}/{dp['median']:.3f} [{dp['p25']:.3f},{dp['p75']:.3f}] | "
+            f"{ee['mean']:.3f}/{ee['median']:.3f} | "
+            f"**{m['motion_ratio']:.3f}** | **{m['err_ratio']:.3f}** | **{m['follow_ratio']:.3f}** |"
         )
-    if paired_first_vs_last:
-        rows.append("")
-        rows.append(
-            f"- 首尾配对（`{paired_first_vs_last['first_label']}` vs `{paired_first_vs_last['last_label']}`）："
-            f"`first` 更靠近当前状态的帧占比 = **{paired_first_vs_last['frac_first_closer_to_state_than_last']*100:.1f}%**，"
-            f"`wilcoxon(|a_pred-s|) p = {paired_first_vs_last['wilcoxon_d_pred_s_p']}`，"
-            f"`wilcoxon(|a_pred-a_demo|) p = {paired_first_vs_last['wilcoxon_d_pred_demo_p']}`"
+
+    lines += [
+        "",
+        "## 3. 全块索引 k ∈ {0, 5, 10, 25, 49} 明细（12 维手臂关节：`motion_ratio / err_ratio / follow_ratio`）",
+        "",
+        "| Arm | k=0 | k=5 | k=10 | k=25 | k=49 |",
+        "| --- | :---: | :---: | :---: | :---: | :---: |",
+    ]
+    for r in arm_results:
+        cells = []
+        for k in DEFAULT_K_LIST:
+            mk = r["metrics"]["joints12"][str(k)]
+            cells.append(f"{mk['motion_ratio']:.2f} / {mk['err_ratio']:.2f} / {mk['follow_ratio']:.2f}")
+        lines.append(f"| `{r['label']}` | " + " | ".join(cells) + " |")
+
+    lines += [
+        "",
+        "## 4. 双夹爪（2 维单列，`k = 10`）与 14 维合计（参考，`k = 10`）",
+        "",
+        "| Arm | 夹爪 `D_demo / D_pred / motion_ratio / follow_ratio` | 14 维 `D_demo / D_pred / motion_ratio / follow_ratio` |",
+        "| --- | :---: | :---: |",
+    ]
+    for r in arm_results:
+        mg = r["metrics"]["grippers2"]["10"]
+        ma = r["metrics"]["all14"]["10"]
+        lines.append(
+            f"| `{r['label']}` | "
+            f"{mg['D_demo']['mean']:.3f} / {mg['D_pred']['mean']:.3f} / {mg['motion_ratio']:.3f} / {mg['follow_ratio']:.3f} | "
+            f"{ma['D_demo']['mean']:.3f} / {ma['D_pred']['mean']:.3f} / {ma['motion_ratio']:.3f} / {ma['follow_ratio']:.3f} |"
         )
-    md_text = "\n".join(rows) + "\n"
-    md_path = out_dir / "p0_state_copy_diagnosis.md"
+
+    md_text = "\n".join(lines) + "\n"
+    md_path = out_dir / "diag1_action_chunk_and_state_swap.md"
     md_path.write_text(md_text, encoding="utf-8")
     print(md_text)
-    logging.info("P0 诊断完成，结果已保存至: %s", json_path)
+    logging.info("动作块与状态替换诊断完成: %s", json_path)
 
 
 if __name__ == "__main__":
