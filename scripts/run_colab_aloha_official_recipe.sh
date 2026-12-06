@@ -3,7 +3,7 @@
 #
 # 与旧实验（增量动作、无 adapt_to_pi、action_horizon=10、仅 1 epoch）的 4 项严格对齐：
 #   1. 绝对关节动作（use_delta_joint_actions=False）+ adapt_to_pi=True 关节/夹爪空间映射
-#   2. action_horizon=50、闭环 replan_steps=10、max_steps=400
+#   2. action_horizon=50、闭环 replan_steps=10、max_steps=300（gym-aloha 0.1.0–0.1.5 注册上限）
 #   3. 基于新配方重算 norm_stats.json（与旧目录物理隔离，零污染）
 #   4. 多 epoch 训练（A100 40GB: bs=16 x 10,000 = 8 epochs；A100 80GB: bs=32 x 10,000 = 16 epochs）
 #      + 每个里程碑 checkpoint 跑 50 局闭环评测（输出成功率、95% Wilson CI 与 0~4 阶段奖励分布）

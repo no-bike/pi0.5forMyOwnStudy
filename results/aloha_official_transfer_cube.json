@@ -55,7 +55,8 @@
           "failures_total": 50,
           "failure_steps_distribution": {
             "300": 50
-          }
+          },
+          "conditional_handover_pct": 0.0
         },
         {
           "step": 7500,
@@ -85,7 +86,8 @@
           "failures_total": 48,
           "failure_steps_distribution": {
             "300": 48
-          }
+          },
+          "conditional_handover_pct": 6.9
         },
         {
           "step": 9999,
@@ -115,9 +117,182 @@
           "failures_total": 47,
           "failure_steps_distribution": {
             "300": 47
-          }
+          },
+          "conditional_handover_pct": 8.82
         }
       ]
+    },
+    "st1": {
+      "label": "discrete_state_input=True (st1, 2026-12-06)",
+      "discrete_state_input": true,
+      "batch_size": 8,
+      "git_commit": "d9f4b38",
+      "gpu_util_avg_pct": 99.1,
+      "gpu_telemetry_samples": 3360,
+      "checkpoints": [
+        {
+          "step": 2500,
+          "epochs": 1.0,
+          "total_episodes": 50,
+          "total_successes": 0,
+          "success_rate_pct": 0.0,
+          "success_rate_ci95_pct": [
+            0.0,
+            7.13
+          ],
+          "grasp_or_better_count": 3,
+          "grasp_or_better_pct": 6.0,
+          "conditional_handover_pct": 0.0,
+          "mean_max_reward": 0.24,
+          "reward_distribution": {
+            "0": 41,
+            "1": 6,
+            "2": 3,
+            "3": 0,
+            "4": 0
+          },
+          "mean_steps": 300.0,
+          "failures_hit_300_steps": 50,
+          "failures_total": 50,
+          "failure_steps_distribution": {
+            "300": 50
+          },
+          "client_mean_ms": 240.16,
+          "client_p95_ms": 242.11,
+          "server_mean_ms": 222.72
+        },
+        {
+          "step": 5000,
+          "epochs": 2.0,
+          "total_episodes": 50,
+          "total_successes": 0,
+          "success_rate_pct": 0.0,
+          "success_rate_ci95_pct": [
+            0.0,
+            7.13
+          ],
+          "grasp_or_better_count": 4,
+          "grasp_or_better_pct": 8.0,
+          "conditional_handover_pct": 0.0,
+          "mean_max_reward": 0.2,
+          "reward_distribution": {
+            "0": 44,
+            "1": 2,
+            "2": 4,
+            "3": 0,
+            "4": 0
+          },
+          "mean_steps": 300.0,
+          "failures_hit_300_steps": 50,
+          "failures_total": 50,
+          "failure_steps_distribution": {
+            "300": 50
+          },
+          "client_mean_ms": 240.18,
+          "client_p95_ms": 242.35,
+          "server_mean_ms": 222.82
+        },
+        {
+          "step": 7500,
+          "epochs": 3.0,
+          "total_episodes": 50,
+          "total_successes": 5,
+          "success_rate_pct": 10.0,
+          "success_rate_ci95_pct": [
+            4.35,
+            21.36
+          ],
+          "grasp_or_better_count": 15,
+          "grasp_or_better_pct": 30.0,
+          "conditional_handover_pct": 33.33,
+          "mean_max_reward": 0.94,
+          "reward_distribution": {
+            "0": 28,
+            "1": 7,
+            "2": 10,
+            "3": 0,
+            "4": 5
+          },
+          "mean_steps": 297.0,
+          "failures_hit_300_steps": 45,
+          "failures_total": 45,
+          "failure_steps_distribution": {
+            "300": 45
+          },
+          "client_mean_ms": 240.4,
+          "client_p95_ms": 242.56,
+          "server_mean_ms": 222.92
+        },
+        {
+          "step": 9999,
+          "epochs": 4.0,
+          "total_episodes": 50,
+          "total_successes": 8,
+          "success_rate_pct": 16.0,
+          "success_rate_ci95_pct": [
+            8.34,
+            28.51
+          ],
+          "grasp_or_better_count": 26,
+          "grasp_or_better_pct": 52.0,
+          "conditional_handover_pct": 30.77,
+          "mean_max_reward": 1.5,
+          "reward_distribution": {
+            "0": 17,
+            "1": 7,
+            "2": 18,
+            "3": 0,
+            "4": 8
+          },
+          "mean_steps": 294.1,
+          "failures_hit_300_steps": 42,
+          "failures_total": 42,
+          "failure_steps_distribution": {
+            "300": 42
+          },
+          "client_mean_ms": 240.76,
+          "client_p95_ms": 242.77,
+          "server_mean_ms": 223.23
+        }
+      ]
+    }
+  },
+  "statistical_tests_st1_vs_st0": {
+    "s7500": {
+      "step": 7500,
+      "st0_succ": 2,
+      "st1_succ": 5,
+      "st0_grasp": 29,
+      "st1_grasp": 15,
+      "paired_table": {
+        "both_ok": 0,
+        "only_st0": 2,
+        "only_st1": 5,
+        "both_fail": 43
+      },
+      "fisher_two_sided_p": 0.436,
+      "mcnemar_exact_two_sided_p": 0.4531,
+      "cond_handover_st0_pct": 6.9,
+      "cond_handover_st1_pct": 33.33,
+      "cond_handover_fisher_p": 0.0358
+    },
+    "s9999": {
+      "step": 9999,
+      "st0_succ": 3,
+      "st1_succ": 8,
+      "st0_grasp": 34,
+      "st1_grasp": 26,
+      "paired_table": {
+        "both_ok": 1,
+        "only_st0": 2,
+        "only_st1": 7,
+        "both_fail": 40
+      },
+      "fisher_two_sided_p": 0.1997,
+      "mcnemar_exact_two_sided_p": 0.1797,
+      "cond_handover_st0_pct": 8.82,
+      "cond_handover_st1_pct": 30.77,
+      "cond_handover_fisher_p": 0.0437
     }
   }
 }

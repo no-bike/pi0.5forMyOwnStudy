@@ -1,0 +1,23 @@
+{
+  "exp_name": "official_transfer_cube_both_bs8_s10000_h50_fv_st1",
+  "config_name": "pi05_aloha_sim_transfer_cube",
+  "embodiment": "aloha_sim_transfer_cube",
+  "repo_id": "lerobot/aloha_sim_transfer_cube_human",
+  "lora_mode": "both",
+  "freeze_vision": true,
+  "freeze_action_projections": false,
+  "discrete_state_input": true,
+  "action_horizon": 50,
+  "paligemma_variant": "gemma_2b_lora",
+  "action_expert_variant": "gemma_300m_lora",
+  "batch_size": 8,
+  "num_train_steps": 10000,
+  "peak_lr": 0.0001,
+  "decay_lr": 1e-05,
+  "seed": 42,
+  "use_delta_joint_actions": false,
+  "adapt_to_pi": true,
+  "resume": false,
+  "started_at": "2026-12-05T19:19:43.680210+00:00",
+  "git_commit": "d9f4b38"
+}
