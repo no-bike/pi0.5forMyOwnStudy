@@ -1,9 +1,8 @@
-"""P0 诊断脚本：检验任务 C 早期“起步慢”是否源于“照抄当前关节状态保持不动”捷径。
+"""P0 诊断脚本：检验早期“起步慢”是否源于“照抄当前关节状态保持不动”捷径。
 
-严格按 08 号审查意见第 3 节执行：
+支持单组多里程碑纵向诊断（如 st1 的 2500 / 5000 / 7500 / 9999）与双组横向对照（st0 vs st1）。
 在 lerobot/aloha_sim_transfer_cube_human 上均匀抽取 N 帧（默认 100 帧），
-分别用 st0 (discrete_state_input=False) 与 st1 (discrete_state_input=True) 的 step 2,500
-checkpoint 推理，按全量示范动作 14 维标准差归一化计算三个距离：
+按全量示范动作 14 维标准差归一化计算三个距离：
   1. 示范第一动作到当前关节角距离：|a_demo - s| / std
   2. 模型预测第一动作到当前关节角距离：|a_pred - s| / std
   3. 模型预测第一动作到示范动作距离：|a_pred - a_demo| / std
@@ -87,10 +86,29 @@ def summarize_distance_records(records: list[dict[str, Any]]) -> dict[str, Any]:
     demo_mean = summary["d_demo_s_14d"]["mean"]
     pred_mean = summary["d_pred_s_14d"]["mean"]
     summary["ratio_pred_s_over_demo_s_14d"] = round(pred_mean / max(demo_mean, 1e-12), 4)
+    summary["ratio_pred_s_over_demo_s_joints12"] = round(
+        summary["d_pred_s_joints12"]["mean"] / max(summary["d_demo_s_joints12"]["mean"], 1e-12), 4
+    )
     summary["frac_pred_closer_to_state_than_demo"] = round(
         float(np.mean([r["d_pred_s_14d"] < r["d_demo_s_14d"] for r in records])), 4
     )
     return summary
+
+
+def parse_checkpoint_spec(spec: str) -> tuple[str, str, bool]:
+    """解析 'label::path::state_flag' 或 'label:path:state_flag' 规格字符串。"""
+    sep = "::" if "::" in spec else ":"
+    parts = spec.rsplit(sep, 2)
+    if len(parts) != 3:
+        raise ValueError(f"checkpoint 规格格式错误: {spec}，应为 label::path::0_or_1")
+    label, ckpt_path, flag_str = parts[0].strip(), parts[1].strip(), parts[2].strip().lower()
+    if flag_str in ("1", "true", "yes"):
+        use_state = True
+    elif flag_str in ("0", "false", "no"):
+        use_state = False
+    else:
+        raise ValueError(f"state_flag 必须为 0/1/true/false，当前为: {flag_str}")
+    return label, ckpt_path, use_state
 
 
 def _to_chw_uint8_resized(img: Any, resize_size: int) -> np.ndarray:
@@ -123,8 +141,12 @@ def _load_dataset_samples(repo_id: str, num_frames: int, resize_size: int) -> tu
     total = len(ds)
     logging.info("数据集总帧数: %d，正在计算全量动作 14 维标准差...", total)
 
-    # 直接读取底层 Arrow/HF 表的 action 列，避免解码 20,000 帧视频
-    all_actions = np.asarray(ds.hf_dataset["action"], dtype=np.float64)
+    # 兼容 datasets 返回 Tensor / list / numpy 的多种情况，避免解码全部 20,000 帧视频
+    raw_col = ds.hf_dataset["action"]
+    if hasattr(raw_col, "detach"):
+        all_actions = raw_col.detach().cpu().numpy().astype(np.float64)
+    else:
+        all_actions = np.stack([np.asarray(x, dtype=np.float64) for x in raw_col], axis=0)
     action_std = np.std(all_actions, axis=0)
     logging.info("全量示范动作 14 维 std: %s", np.round(action_std, 4).tolist())
 
@@ -161,7 +183,7 @@ def _eval_one_checkpoint(
     samples: list[dict[str, Any]],
     action_std: np.ndarray,
 ) -> dict[str, Any]:
-    """加载单个 checkpoint，对 100 帧逐帧推理并统计三距离。"""
+    """加载单个 checkpoint，对全部抽样帧逐帧推理并统计三距离。"""
     from eval_and_deploy.serve_lora_policy import create_serving_policy
 
     t0 = time.perf_counter()
@@ -202,7 +224,6 @@ def _eval_one_checkpoint(
         if (i + 1) % 25 == 0 or i + 1 == len(samples):
             logging.info("[%s] 进度 %d/%d", label, i + 1, len(samples))
 
-    # 释放显存以便加载下一个 checkpoint
     del policy
     gc.collect()
     try:
@@ -223,9 +244,15 @@ def _eval_one_checkpoint(
 
 
 def main():
-    parser = argparse.ArgumentParser(description="P0 诊断：检验 st0 vs st1 step 2,500 是否出现照抄当前状态保持不动现象")
-    parser.add_argument("--st0-ckpt", required=True, help="st0 step 2,500 checkpoint 目录")
-    parser.add_argument("--st1-ckpt", required=True, help="st1 step 2,500 checkpoint 目录")
+    parser = argparse.ArgumentParser(description="P0 诊断：100 帧三距离检验（支持多 checkpoint 纵向与横向对照）")
+    parser.add_argument(
+        "--checkpoints",
+        nargs="+",
+        default=None,
+        help="待诊断的 checkpoint 列表，每项格式为 label::path::state_flag(0或1)，例如 st1_s2500::/path/2500::1",
+    )
+    parser.add_argument("--st0-ckpt", default=None, help="向后兼容：st0 checkpoint 路径")
+    parser.add_argument("--st1-ckpt", default=None, help="向后兼容：st1 checkpoint 路径")
     parser.add_argument("--repo-id", default="lerobot/aloha_sim_transfer_cube_human")
     parser.add_argument("--embodiment", default="aloha_sim_transfer_cube")
     parser.add_argument("--prompt", default="Transfer cube")
@@ -235,40 +262,60 @@ def main():
     parser.add_argument("--output-dir", required=True)
     args = parser.parse_args()
 
+    specs: list[tuple[str, str, bool]] = []
+    if args.checkpoints:
+        specs = [parse_checkpoint_spec(s) for s in args.checkpoints]
+    else:
+        if args.st0_ckpt:
+            specs.append(("st0_s2500", args.st0_ckpt, False))
+        if args.st1_ckpt:
+            specs.append(("st1_s2500", args.st1_ckpt, True))
+    if not specs:
+        raise ValueError("请至少通过 --checkpoints 或 --st0-ckpt/--st1-ckpt 指定一个 checkpoint。")
+
     out_dir = Path(args.output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
     samples, action_std = _load_dataset_samples(args.repo_id, args.num_frames, args.resize_size)
-    st0_res = _eval_one_checkpoint(
-        label="st0_s2500",
-        ckpt_dir=args.st0_ckpt,
-        discrete_state_input=False,
-        embodiment=args.embodiment,
-        prompt=args.prompt,
-        num_steps=args.num_steps,
-        samples=samples,
-        action_std=action_std,
-    )
-    st1_res = _eval_one_checkpoint(
-        label="st1_s2500",
-        ckpt_dir=args.st1_ckpt,
-        discrete_state_input=True,
-        embodiment=args.embodiment,
-        prompt=args.prompt,
-        num_steps=args.num_steps,
-        samples=samples,
-        action_std=action_std,
-    )
+    eval_results: list[dict[str, Any]] = []
+    for label, ckpt_path, use_state in specs:
+        res = _eval_one_checkpoint(
+            label=label,
+            ckpt_dir=ckpt_path,
+            discrete_state_input=use_state,
+            embodiment=args.embodiment,
+            prompt=args.prompt,
+            num_steps=args.num_steps,
+            samples=samples,
+            action_std=action_std,
+        )
+        eval_results.append(res)
 
-    # 配对比较 st1 vs st0 的 d_pred_s_14d
-    p0_arr = np.array([r["d_pred_s_14d"] for r in st0_res["per_frame"]], dtype=np.float64)
-    p1_arr = np.array([r["d_pred_s_14d"] for r in st1_res["per_frame"]], dtype=np.float64)
-    wilcoxon_p = None
-    try:
-        from scipy.stats import wilcoxon
-        wilcoxon_p = float(wilcoxon(p1_arr, p0_arr).pvalue)
-    except Exception:
-        pass
+    # 若有多个 checkpoint，比较首尾两点的 d_pred_s_14d 与 d_pred_demo_14d
+    paired_first_vs_last: dict[str, Any] | None = None
+    if len(eval_results) >= 2:
+        first, last = eval_results[0], eval_results[-1]
+        p_first = np.array([r["d_pred_s_14d"] for r in first["per_frame"]], dtype=np.float64)
+        p_last = np.array([r["d_pred_s_14d"] for r in last["per_frame"]], dtype=np.float64)
+        e_first = np.array([r["d_pred_demo_14d"] for r in first["per_frame"]], dtype=np.float64)
+        e_last = np.array([r["d_pred_demo_14d"] for r in last["per_frame"]], dtype=np.float64)
+        wilcoxon_p_s = None
+        wilcoxon_p_demo = None
+        try:
+            from scipy.stats import wilcoxon
+            wilcoxon_p_s = float(wilcoxon(p_first, p_last).pvalue)
+            wilcoxon_p_demo = float(wilcoxon(e_first, e_last).pvalue)
+        except Exception:
+            pass
+        paired_first_vs_last = {
+            "first_label": first["label"],
+            "last_label": last["label"],
+            "frac_first_closer_to_state_than_last": round(float(np.mean(p_first < p_last)), 4),
+            "mean_diff_d_pred_s_first_minus_last": round(float(np.mean(p_first - p_last)), 6),
+            "wilcoxon_d_pred_s_p": wilcoxon_p_s,
+            "mean_diff_d_pred_demo_first_minus_last": round(float(np.mean(e_first - e_last)), 6),
+            "wilcoxon_d_pred_demo_p": wilcoxon_p_demo,
+        }
 
     result = {
         "repo_id": args.repo_id,
@@ -276,35 +323,43 @@ def main():
         "resize_size": args.resize_size,
         "num_steps": args.num_steps,
         "action_std_14d": [round(float(x), 6) for x in action_std],
-        "st0": st0_res,
-        "st1": st1_res,
-        "paired_comparison_st1_vs_st0": {
-            "frac_st1_closer_to_state_than_st0": round(float(np.mean(p1_arr < p0_arr)), 4),
-            "mean_diff_d_pred_s_14d_st1_minus_st0": round(float(np.mean(p1_arr - p0_arr)), 6),
-            "wilcoxon_two_sided_p": wilcoxon_p,
-        },
+        "checkpoints": eval_results,
+        "paired_first_vs_last": paired_first_vs_last,
     }
 
     json_path = out_dir / "p0_state_copy_diagnosis.json"
     json_path.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
 
-    s0_all = st0_res["summary_all"]
-    s1_all = st1_res["summary_all"]
-    md = (
-        f"# P0 诊断报告：st0 vs st1 (step 2,500) 100 帧三距离检验\n\n"
-        f"- 数据集：`{args.repo_id}`（均匀抽取 `{args.num_frames}` 帧，按全量示范动作 14 维 std 归一化）\n\n"
-        f"| 指标（14 维归一化 L1 均值 / 中位数） | `st0 s2500` (`state=False`) | `st1 s2500` (`state=True`) |\n"
-        f"| --- | ---: | ---: |\n"
-        f"| `|a_demo - s| / std`（示范相对当前状态） | {s0_all['d_demo_s_14d']['mean']:.4f} / {s0_all['d_demo_s_14d']['median']:.4f} | {s1_all['d_demo_s_14d']['mean']:.4f} / {s1_all['d_demo_s_14d']['median']:.4f} |\n"
-        f"| `|a_pred - s| / std`（预测相对当前状态） | {s0_all['d_pred_s_14d']['mean']:.4f} / {s0_all['d_pred_s_14d']['median']:.4f} | {s1_all['d_pred_s_14d']['mean']:.4f} / {s1_all['d_pred_s_14d']['median']:.4f} |\n"
-        f"| `|a_pred - a_demo| / std`（预测相对示范） | {s0_all['d_pred_demo_14d']['mean']:.4f} / {s0_all['d_pred_demo_14d']['median']:.4f} | {s1_all['d_pred_demo_14d']['mean']:.4f} / {s1_all['d_pred_demo_14d']['median']:.4f} |\n"
-        f"| 比值 `mean(|a_pred - s|) / mean(|a_demo - s|)` | {s0_all['ratio_pred_s_over_demo_s_14d']:.4f} | {s1_all['ratio_pred_s_over_demo_s_14d']:.4f} |\n"
-        f"| `|a_pred - s| < |a_demo - s|` 帧占比 | {s0_all['frac_pred_closer_to_state_than_demo']*100:.1f}% | {s1_all['frac_pred_closer_to_state_than_demo']*100:.1f}% |\n\n"
-        f"- 配对对比：`st1` 比 `st0` 更靠近当前状态的帧占比 = **{result['paired_comparison_st1_vs_st0']['frac_st1_closer_to_state_than_st0']*100:.1f}%**，`wilcoxon p = {wilcoxon_p}`\n"
-    )
+    rows = [
+        f"# P0 诊断报告：100 帧三距离纵向检验",
+        "",
+        f"- 数据集：`{args.repo_id}`（均匀抽取 `{args.num_frames}` 帧，按全量示范动作 14 维 std 归一化）",
+        "",
+        "| Checkpoint | `state` | `|a_demo-s|/std` (均/中) | `|a_pred-s|/std` (均/中) | `|a_pred-a_demo|/std` (均/中) | 比值 `pred_s/demo_s` | `pred_s < demo_s` 占比 |",
+        "| --- | :---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for r in eval_results:
+        s = r["summary_all"]
+        rows.append(
+            f"| `{r['label']}` | `{r['discrete_state_input']}` | "
+            f"{s['d_demo_s_14d']['mean']:.4f} / {s['d_demo_s_14d']['median']:.4f} | "
+            f"{s['d_pred_s_14d']['mean']:.4f} / {s['d_pred_s_14d']['median']:.4f} | "
+            f"{s['d_pred_demo_14d']['mean']:.4f} / {s['d_pred_demo_14d']['median']:.4f} | "
+            f"{s['ratio_pred_s_over_demo_s_14d']:.4f} | "
+            f"{s['frac_pred_closer_to_state_than_demo']*100:.1f}% |"
+        )
+    if paired_first_vs_last:
+        rows.append("")
+        rows.append(
+            f"- 首尾配对（`{paired_first_vs_last['first_label']}` vs `{paired_first_vs_last['last_label']}`）："
+            f"`first` 更靠近当前状态的帧占比 = **{paired_first_vs_last['frac_first_closer_to_state_than_last']*100:.1f}%**，"
+            f"`wilcoxon(|a_pred-s|) p = {paired_first_vs_last['wilcoxon_d_pred_s_p']}`，"
+            f"`wilcoxon(|a_pred-a_demo|) p = {paired_first_vs_last['wilcoxon_d_pred_demo_p']}`"
+        )
+    md_text = "\n".join(rows) + "\n"
     md_path = out_dir / "p0_state_copy_diagnosis.md"
-    md_path.write_text(md, encoding="utf-8")
-    print(md)
+    md_path.write_text(md_text, encoding="utf-8")
+    print(md_text)
     logging.info("P0 诊断完成，结果已保存至: %s", json_path)
 
 

@@ -100,12 +100,21 @@ def run_aloha_sim_eval(args) -> dict:
         num_steps_denoise=metadata.get("num_steps"),
     )
 
-    env = gymnasium.make(args.task, obs_type="pixels_agent_pos")
+    make_kwargs = {"obs_type": "pixels_agent_pos"}
+    if getattr(args, "override_env_max_steps", False):
+        make_kwargs["max_episode_steps"] = args.max_steps
+    env = gymnasium.make(args.task, **make_kwargs)
     env_max_steps = getattr(getattr(env, "spec", None), "max_episode_steps", None)
+    if getattr(args, "override_env_max_steps", False):
+        # gymnasium.make(..., max_episode_steps=N) 会在 TimeLimit wrapper 上生效，但 env.spec.max_episode_steps 仍可能保留注册值
+        wrapper_max = getattr(env, "_max_episode_steps", None)
+        if wrapper_max is not None:
+            env_max_steps = int(wrapper_max)
     effective_max_steps = min(args.max_steps, env_max_steps) if env_max_steps is not None else args.max_steps
     logging.info(
-        "ALOHA-Sim 环境注册 max_episode_steps=%s, CLI --max-steps=%d, 实际生效每局上限=%d",
+        "ALOHA-Sim 环境 max_episode_steps=%s (override=%s), CLI --max-steps=%d, 实际生效每局上限=%d",
         env_max_steps,
+        getattr(args, "override_env_max_steps", False),
         args.max_steps,
         effective_max_steps,
     )
@@ -207,6 +216,7 @@ def run_aloha_sim_eval(args) -> dict:
     ci_low, ci_high = compute_wilson_ci95(summary["total_successes"], summary["total_episodes"])
     reward_dist = summarize_reward_distribution(max_rewards)
     summary["obs_format"] = resolved_obs_format
+    summary["override_env_max_steps"] = bool(getattr(args, "override_env_max_steps", False))
     summary["env_max_episode_steps"] = env_max_steps
     summary["cli_max_steps"] = args.max_steps
     summary["effective_max_steps"] = effective_max_steps
@@ -250,7 +260,12 @@ def parse_args():
         "--max-steps",
         type=int,
         default=300,
-        help="每局步数上限（注：gym-aloha 注册 max_episode_steps=300，不覆盖环境 spec 时实际按 min(max_steps, 300) 截断）",
+        help="每局步数上限（注：gym-aloha 注册 max_episode_steps=300；默认不覆盖环境上限，需配合 --override-env-max-steps 才可超过 300 步）",
+    )
+    parser.add_argument(
+        "--override-env-max-steps",
+        action="store_true",
+        help="显式将 --max-steps 传给 gymnasium.make(..., max_episode_steps=...) 以覆盖环境默认 300 步上限（仅用于超时诊断，不与标准 300 步口径并列）",
     )
     parser.add_argument("--replan-steps", type=int, default=5)
     parser.add_argument(
