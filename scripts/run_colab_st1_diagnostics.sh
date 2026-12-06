@@ -7,6 +7,7 @@ set -euo pipefail
 
 PROJECT_DIR="/content/work/pi0.5forMyOwnStudy"
 DRIVE_ROOT="${DRIVE_ROOT:-/content/drive/MyDrive/pi05_project}"
+mountpoint -q /content/drive 2>/dev/null || { echo "[错误] Google Drive 未挂载，已中止！"; exit 45; }
 ST1_ROOT="${DRIVE_ROOT}/checkpoints/pi05_aloha_sim_transfer_cube/official_transfer_cube_both_bs8_s10000_h50_fv_st1"
 OUT_DIR="${DRIVE_ROOT}/eval_outputs/aloha_st1_diagnostics_v2"
 LOG_DIR="${OUT_DIR}/logs"

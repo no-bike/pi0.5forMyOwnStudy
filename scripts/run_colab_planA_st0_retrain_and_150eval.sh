@@ -14,10 +14,50 @@ set -euo pipefail
 
 PROJECT_DIR="/content/work/pi0.5forMyOwnStudy"
 DRIVE_ROOT="${DRIVE_ROOT:-/content/drive/MyDrive/pi05_project}"
+
+# 预检 0：在任何 mkdir 之前强制校验 Google Drive 已真正挂载（防止在本地盘造出假目录）
+mountpoint -q /content/drive 2>/dev/null || { echo "[错误] Google Drive 未挂载（mountpoint -q /content/drive 失败），已中止！"; exit 45; }
+[[ -d "/content/drive/MyDrive" ]] || { echo "[错误] /content/drive/MyDrive 不存在，已中止！"; exit 45; }
+
+cd "${PROJECT_DIR}"
+
+# 预检 1：确认 GPU 型号与显存、仓库参考 JSON 存在、Drive 空间充足
+GPU_INFO="$(nvidia-smi --query-gpu=name,memory.total --format=csv,noheader | head -n 1)"
+GPU_MEM_MB="$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits | head -n 1 | xargs)"
+if (( GPU_MEM_MB < 22000 )); then
+  echo "[错误] GPU 显存不足 (${GPU_INFO})，需要 L4/A100 (>=22GB)！"
+  exit 42
+fi
+
+for req_json in \
+  "${PROJECT_DIR}/results/aloha_official_transfer_cube_st1/s9999/eval_summary.json" \
+  "${PROJECT_DIR}/results/aloha_official_transfer_cube_st0/s9999/eval_summary.json"; do
+  if [[ ! -f "${req_json}" ]]; then
+    echo "[错误] 仓库缺少第 4 阶段所需参考文件: ${req_json}（请先 git pull 更新仓库）"
+    exit 46
+  fi
+done
+
 CKPT_BASE="${DRIVE_ROOT}/checkpoints/pi05_aloha_sim_transfer_cube"
 ST0_EXP="official_transfer_cube_both_bs8_s10000_h50_fv_st0_retrain"
 ST0_ROOT="${CKPT_BASE}/${ST0_EXP}"
 ST1_ROOT="${CKPT_BASE}/official_transfer_cube_both_bs8_s10000_h50_fv_st1"
+
+for s in 2500 5000 7500 9999; do
+  if [[ ! -d "${ST1_ROOT}/${s}" ]]; then
+    echo "[错误] 缺少 st1 checkpoint: ${ST1_ROOT}/${s}"
+    exit 2
+  fi
+done
+
+ST1_KB="$(du -sk "${ST1_ROOT}" | awk '{print $1}')"
+AVAIL_KB="$(df -k /content/drive | tail -n 1 | awk '{print $4}')"
+NEED_KB=$((ST1_KB + 5242880))
+echo "[预检通过] GPU=${GPU_INFO} | st1_size=${ST1_KB}KB | Drive_avail=${AVAIL_KB}KB | need>=${NEED_KB}KB"
+if (( AVAIL_KB < NEED_KB )); then
+  echo "[错误] Google Drive 剩余空间不足以保存 4 个新 checkpoint + 5GB 余量！"
+  exit 47
+fi
 
 EVAL_ROOT="${DRIVE_ROOT}/eval_outputs/aloha_official_transfer_cube"
 OUT_DIR="${DRIVE_ROOT}/eval_outputs/aloha_planA_st0_retrain_150"
@@ -91,22 +131,26 @@ sys.exit(1)
 }
 
 # ============================================================
-# Stage 2: 对 st0_retrain 四个 checkpoint 运行 4.1 动作块 + 状态替换诊断
+# Stage 2: 同批 100 帧完整 8 臂（4 个 st0_retrain + 4 个 st1）动作块 + 状态替换对照诊断
 # ============================================================
-if [[ ! -f "${OUT_DIR}/st0_retrain_diag1/diag1_action_chunk_and_state_swap.json" ]]; then
-  echo ">>> [Stage 2/4] 启动 st0_retrain 四点动作块 (k=0,5,10,25,49) + 状态替换诊断..."
-  mkdir -p "${OUT_DIR}/st0_retrain_diag1"
+if [[ ! -f "${OUT_DIR}/st0_vs_st1_8arm_diag1/diag1_action_chunk_and_state_swap.json" ]]; then
+  echo ">>> [Stage 2/4] 启动完整 8 臂（st0_retrain x4 + st1 x4）同批 100 帧动作块 + 状态替换诊断..."
+  mkdir -p "${OUT_DIR}/st0_vs_st1_8arm_diag1"
   "${PI05_PY}" eval_and_deploy/diagnose_state_copy_shortcut.py \
     --arm "st0r_s2500=${ST0_ROOT}/2500=0" \
     --arm "st0r_s5000=${ST0_ROOT}/5000=0" \
     --arm "st0r_s7500=${ST0_ROOT}/7500=0" \
     --arm "st0r_s9999=${ST0_ROOT}/9999=0" \
+    --arm "st1_s2500=${ST1_ROOT}/2500=1" \
+    --arm "st1_s5000=${ST1_ROOT}/5000=1" \
+    --arm "st1_s7500=${ST1_ROOT}/7500=1" \
+    --arm "st1_s9999=${ST1_ROOT}/9999=1" \
     --num-frames 100 \
     --num-steps 10 \
-    --output-dir "${OUT_DIR}/st0_retrain_diag1" 2>&1 | tee "${LOG_DIR}/stage2_st0r_diag1.log"
+    --output-dir "${OUT_DIR}/st0_vs_st1_8arm_diag1" 2>&1 | tee "${LOG_DIR}/stage2_8arm_diag1.log"
   sync
 else
-  echo "[Stage 2 跳过] st0_retrain 动作块诊断已完成"
+  echo "[Stage 2 跳过] 8 臂动作块诊断已完成"
 fi
 
 # ============================================================

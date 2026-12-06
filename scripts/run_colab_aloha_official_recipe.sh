@@ -17,9 +17,14 @@ set -euo pipefail
 
 PROJECT_DIR="/content/work/pi0.5forMyOwnStudy"
 DRIVE_ROOT="${DRIVE_ROOT:-/content/drive/MyDrive/pi05_project}"
-OUT_ROOT="${DRIVE_ROOT}"
-if [[ ! -d "/content/drive/MyDrive" ]]; then
+if mountpoint -q /content/drive 2>/dev/null && [[ -d "/content/drive/MyDrive" ]]; then
+  OUT_ROOT="${DRIVE_ROOT}"
+elif [[ "${ALLOW_LOCAL_OUTPUTS:-0}" == "1" ]]; then
+  echo "[警告] Google Drive 未挂载，因显式设置 ALLOW_LOCAL_OUTPUTS=1，输出将写入本地临时盘 /content/pi05_local_outputs"
   OUT_ROOT="/content/pi05_local_outputs"
+else
+  echo "[错误] Google Drive 未挂载（mountpoint -q /content/drive 失败）！为防止权重丢失到虚拟机临时盘，已中止。请先挂载 Drive，或显式传 ALLOW_LOCAL_OUTPUTS=1。"
+  exit 45
 fi
 
 TASK_MODE="${TASK_MODE:-transfer_cube}"
